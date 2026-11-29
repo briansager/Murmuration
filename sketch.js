@@ -15,9 +15,7 @@ try {
   let audioBtn = document.getElementById('audio-btn');
   let statusText = document.getElementById('status-text');
 
-  // If the HTML is cached and doesn't have the button, build it here!
   if (!audioBtn) {
-    console.log("UI missing from HTML. Building it via JS...");
     const container = document.createElement('div');
     container.id = 'ui-container';
     container.style.cssText = 'position:absolute; top:20px; right:20px; z-index:10; display:flex; flex-direction:column; align-items:flex-end;';
@@ -35,8 +33,6 @@ try {
     container.appendChild(statusText);
     document.body.appendChild(container);
   }
-
-  console.log("Button successfully found/created:", audioBtn);
 
   // ---------- input state ----------
   const mouse = { x: W / 2, y: H / 2, down: false };
@@ -60,10 +56,10 @@ try {
 
   // ---------- audio setup ----------
   let audioData = null;
-  let bassLevel = 0;
+  let bassLevel = 0;     // Raw bass level
+  let smoothBass = 0;    // Smoothed bass level for physics
 
   audioBtn.addEventListener('click', async () => {
-    console.log("Button clicked! Initiating audio capture...");
     statusText.style.display = 'none';
     
     if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
@@ -107,9 +103,15 @@ try {
       function updateAudio() {
         if (!audioData) return;
         analyser.getByteFrequencyData(audioData);
+        
+        // Get average bass (bins 2 through 8)
         let bassSum = 0;
-        for (let i = 2; i < 10; i++) bassSum += audioData[i];
-        bassLevel = bassSum / (8 * 255); 
+        for (let i = 2; i < 8; i++) bassSum += audioData[i];
+        bassLevel = bassSum / (6 * 255); // 0.0 to 1.0
+        
+        // Smooth the bass so it doesn't teleport physics
+        smoothBass += (bassLevel - smoothBass) * 0.1; 
+        
         requestAnimationFrame(updateAudio);
       }
       updateAudio();
@@ -142,6 +144,7 @@ try {
   const LINK_DISTANCE = 90;
   const LINK_COUNT = 120;
 
+  // Adjusted base physics
   const BASE_NOISE_SCALE = 0.0018;
   const BASE_FLOW_STRENGTH = 0.12;
   const FLOW_TIME_SPEED = 0.0004;
@@ -173,8 +176,10 @@ try {
       for (const ex of explosions) ex.life -= EXPLOSION_DECAY;
       explosions = explosions.filter(ex => ex.life > 0);
 
-      const currentFlowStrength = BASE_FLOW_STRENGTH + (bassLevel * 0.4);
-      const currentMaxSpeed = 2.2 + (bassLevel * 3.0);
+      // --- NEW: Subtle audio reactivity ---
+      // Instead of multiplying by 0.4 (which is 40x stronger), we do 0.08 (8x stronger)
+      const currentFlowStrength = BASE_FLOW_STRENGTH + (smoothBass * 0.08);
+      const currentMaxSpeed = 2.2 + (smoothBass * 0.8);
 
       for (const p of particles) {
         const angle = valueNoise(
@@ -205,7 +210,8 @@ try {
           if (ex_dist2 < ex_radius * ex_radius) {
             const ed = Math.sqrt(ex_dist2) || 1;
             const efall = (ex_radius - ed) / ex_radius;
-            const currentExplosionPower = EXPLOSION_POWER + (bassLevel * 20);
+            // Explosion gets a slight bass boost, but capped
+            const currentExplosionPower = EXPLOSION_POWER + (smoothBass * 15);
             p.vx += (ex_dx / ed) * efall * currentExplosionPower * ex.life;
             p.vy += (ex_dy / ed) * efall * currentExplosionPower * ex.life;
           }
@@ -233,14 +239,17 @@ try {
     ctx.fillStyle = 'rgba(10, 10, 18, 0.25)';
     ctx.fillRect(0, 0, W, H);
 
+    // Draw dots
     for (const p of particles) {
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-      const hue = ((p.x + p.y) * 0.15 + (bassLevel * 40)) % 360;
+      // Hue pulses slightly, but doesn't spin wildly
+      const hue = ((p.x + p.y) * 0.15 + (smoothBass * 20)) % 360;
       ctx.fillStyle = `hsl(${hue}, 90%, 65%)`;
       ctx.fill();
     }
 
+    // Draw links
     for (let i = 0; i < LINK_COUNT; i++) {
       const a = particles[i];
       for (let j = i + 1; j < LINK_COUNT; j++) {
@@ -250,8 +259,9 @@ try {
         const dist = Math.sqrt(dx * dx + dy * dy);
         if (dist < LINK_DISTANCE) {
           const alpha = 1 - dist / LINK_DISTANCE;
-          ctx.strokeStyle = `rgba(150, 200, 255, ${alpha * 0.4})`;
-          ctx.lineWidth = 0.6;
+          // Links flash brighter on bass hits
+          ctx.strokeStyle = `rgba(150, 200, 255, ${alpha * (0.4 + smoothBass * 0.6)})`;
+          ctx.lineWidth = 0.6 + smoothBass;
           ctx.beginPath();
           ctx.moveTo(a.x, a.y);
           ctx.lineTo(b.x, b.y);
@@ -260,6 +270,7 @@ try {
       }
     }
 
+    // Draw explosions
     for (const ex of explosions) {
       const r = (1 - ex.life) * 260;
       ctx.beginPath();
@@ -269,9 +280,22 @@ try {
       ctx.stroke();
     }
 
+    // ---------- HUD ----------
     ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
     ctx.font = '12px monospace';
     ctx.fillText('move: attract   hold: repel   click: explode   space: pause   R: shuffle', 16, H - 16);
+
+    // NEW: Visual Audio Meter
+    if (audioData) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+      ctx.fillRect(16, H - 40, 200, 8); // Background bar
+      
+      ctx.fillStyle = `hsl(${(smoothBass * 120)}, 90%, 60%)`; // Green to Red
+      ctx.fillRect(16, H - 40, 200 * smoothBass, 8); // Meter fill
+      
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+      ctx.fillText('AUDIO INPUT', 16, H - 48);
+    }
     
     if (paused) {
       ctx.fillStyle = 'rgba(255, 200, 100, 0.85)';
