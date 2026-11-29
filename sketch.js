@@ -12,7 +12,7 @@ window.addEventListener('resize', resize);
 // ---------- input state ----------
 const mouse = { x: W / 2, y: H / 2, down: false };
 let paused = false;
-let explosions = []; // active shockwaves
+let explosions = [];
 
 window.addEventListener('mousemove', e => {
   mouse.x = e.clientX;
@@ -21,11 +21,66 @@ window.addEventListener('mousemove', e => {
 window.addEventListener('mousedown', () => { mouse.down = true; });
 window.addEventListener('mouseup', () => { mouse.down = false; });
 window.addEventListener('click', e => {
+  // Don't explode if clicking the button
+  if (e.target.id === 'audio-btn') return;
   explosions.push({ x: e.clientX, y: e.clientY, life: 1 });
 });
 window.addEventListener('keydown', e => {
   if (e.code === 'Space') { paused = !paused; e.preventDefault(); }
   if (e.code === 'KeyR') { t = Math.random() * 1000; }
+});
+
+// ---------- audio setup ----------
+let audioData = null;
+let bassLevel = 0;
+const audioBtn = document.getElementById('audio-btn');
+
+audioBtn.addEventListener('click', async () => {
+  try {
+    // Request screen share + audio
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true, // Need video to trigger the picker
+      audio: true  // Request audio track
+    });
+
+    // We don't need the video, just the audio
+    stream.getVideoTracks().forEach(t => t.stop());
+    const audioTracks = stream.getAudioTracks();
+    
+    if (audioTracks.length === 0) {
+      alert("No audio detected. Make sure to check 'Share audio' in the bottom left of the sharing popup.");
+      return;
+    }
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const source = audioCtx.createMediaStreamSource(new MediaStream([audioTracks[0]]));
+    const analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 256;
+    source.connect(analyser);
+
+    audioData = new Uint8Array(analyser.frequencyBinCount);
+    audioBtn.innerText = "🎵 Music Connected";
+    audioBtn.style.borderColor = "rgba(100, 255, 100, 0.5)";
+    audioBtn.style.color = "rgba(100, 255, 100, 0.8)";
+
+    // Function to update audio data every frame
+    function updateAudio() {
+      if (!audioData) return;
+      analyser.getByteFrequencyData(audioData);
+      
+      // Get average bass (first few bins)
+      let bassSum = 0;
+      for (let i = 2; i < 10; i++) bassSum += audioData[i];
+      bassLevel = bassSum / (8 * 255); // Normalize 0 to 1
+      
+      requestAnimationFrame(updateAudio);
+    }
+    updateAudio();
+
+  } catch (err) {
+    console.error("Audio capture failed:", err);
+    alert("Could not capture audio. You must click 'Share audio' in the popup.");
+  }
 });
 
 // ---------- tiny value noise ----------
@@ -49,15 +104,15 @@ const PARTICLE_COUNT = 800;
 const LINK_DISTANCE = 90;
 const LINK_COUNT = 120;
 
-const NOISE_SCALE = 0.0018;
-const FLOW_STRENGTH = 0.12;
+const BASE_NOISE_SCALE = 0.0018;
+const BASE_FLOW_STRENGTH = 0.12;
 const FLOW_TIME_SPEED = 0.0004;
 
 const MOUSE_RADIUS = 220;
-const MOUSE_PULL = 0.06;      // attraction strength
-const MOUSE_REPEL = 0.14;     // repulsion strength (when held)
-const EXPLOSION_POWER = 18;   // click shockwave strength
-const EXPLOSION_DECAY = 0.03; // how fast the shockwave fades
+const MOUSE_PULL = 0.06;
+const MOUSE_REPEL = 0.14;
+const EXPLOSION_POWER = 18;
+const EXPLOSION_DECAY = 0.03;
 
 const particles = [];
 
@@ -77,21 +132,24 @@ function step() {
   if (!paused) {
     t += FLOW_TIME_SPEED;
 
-    // decay + prune explosions
     for (const ex of explosions) ex.life -= EXPLOSION_DECAY;
     explosions = explosions.filter(ex => ex.life > 0);
 
+    // --- Audio Reactivity Logic ---
+    // If music is playing, the flow field gets stronger and faster
+    const currentFlowStrength = BASE_FLOW_STRENGTH + (bassLevel * 0.4);
+    const currentMaxSpeed = 2.2 + (bassLevel * 3.0);
+
     // --- pass 1: steer + move ---
     for (const p of particles) {
-      // flow field
       const angle = valueNoise(
-        p.x * NOISE_SCALE + t,
-        p.y * NOISE_SCALE + t
+        p.x * BASE_NOISE_SCALE + t,
+        p.y * BASE_NOISE_SCALE + t
       ) * Math.PI * 4;
-      p.vx += Math.cos(angle) * FLOW_STRENGTH;
-      p.vy += Math.sin(angle) * FLOW_STRENGTH;
+      
+      p.vx += Math.cos(angle) * currentFlowStrength;
+      p.vy += Math.sin(angle) * currentFlowStrength;
 
-      // mouse attraction / repulsion
       const dx = mouse.x - p.x;
       const dy = mouse.y - p.y;
       const dist2 = dx * dx + dy * dy;
@@ -104,7 +162,6 @@ function step() {
         p.vy += (dy / d) * falloff * sign * strength;
       }
 
-      // explosion shockwaves
       for (const ex of explosions) {
         const ex_dx = p.x - ex.x;
         const ex_dy = p.y - ex.y;
@@ -113,19 +170,20 @@ function step() {
         if (ex_dist2 < ex_radius * ex_radius) {
           const ed = Math.sqrt(ex_dist2) || 1;
           const efall = (ex_radius - ed) / ex_radius;
-          p.vx += (ex_dx / ed) * efall * EXPLOSION_POWER * ex.life;
-          p.vy += (ex_dy / ed) * efall * EXPLOSION_POWER * ex.life;
+          // Make explosions stronger with bass
+          const currentExplosionPower = EXPLOSION_POWER + (bassLevel * 20);
+          p.vx += (ex_dx / ed) * efall * currentExplosionPower * ex.life;
+          p.vy += (ex_dy / ed) * efall * currentExplosionPower * ex.life;
         }
       }
 
-      // damping + speed cap
       p.vx *= 0.96;
       p.vy *= 0.96;
       const speed = Math.hypot(p.vx, p.vy);
-      const MAX_SPEED = 2.2;
-      if (speed > MAX_SPEED) {
-        p.vx = (p.vx / speed) * MAX_SPEED;
-        p.vy = (p.vy / speed) * MAX_SPEED;
+      
+      if (speed > currentMaxSpeed) {
+        p.vx = (p.vx / speed) * currentMaxSpeed;
+        p.vy = (p.vy / speed) * currentMaxSpeed;
       }
 
       p.x += p.vx;
@@ -145,7 +203,9 @@ function step() {
   for (const p of particles) {
     ctx.beginPath();
     ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-    ctx.fillStyle = `hsl(${(p.x + p.y) * 0.15 % 360}, 90%, 65%)`;
+    // Hue shifts slightly with bass
+    const hue = ((p.x + p.y) * 0.15 + (bassLevel * 40)) % 360;
+    ctx.fillStyle = `hsl(${hue}, 90%, 65%)`;
     ctx.fill();
   }
 
@@ -168,7 +228,6 @@ function step() {
     }
   }
 
-  // --- draw explosion rings ---
   for (const ex of explosions) {
     const r = (1 - ex.life) * 260;
     ctx.beginPath();
@@ -182,6 +241,7 @@ function step() {
   ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
   ctx.font = '12px monospace';
   ctx.fillText('move: attract   hold: repel   click: explode   space: pause   R: shuffle', 16, H - 16);
+  
   if (paused) {
     ctx.fillStyle = 'rgba(255, 200, 100, 0.85)';
     ctx.font = 'bold 16px monospace';
