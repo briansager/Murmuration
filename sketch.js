@@ -21,7 +21,6 @@ window.addEventListener('mousemove', e => {
 window.addEventListener('mousedown', () => { mouse.down = true; });
 window.addEventListener('mouseup', () => { mouse.down = false; });
 window.addEventListener('click', e => {
-  // Don't explode if clicking the button
   if (e.target.id === 'audio-btn') return;
   explosions.push({ x: e.clientX, y: e.clientY, life: 1 });
 });
@@ -34,21 +33,33 @@ window.addEventListener('keydown', e => {
 let audioData = null;
 let bassLevel = 0;
 const audioBtn = document.getElementById('audio-btn');
+const statusText = document.getElementById('status-text');
 
 audioBtn.addEventListener('click', async () => {
+  statusText.style.display = 'none'; // hide old errors
+  
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    statusText.innerText = "ERROR: Your browser does not support audio capture. Use desktop Chrome or Edge.";
+    statusText.style.display = 'block';
+    return;
+  }
+
   try {
-    // Request screen share + audio
+    statusText.innerText = "Opening sharing menu...";
+    statusText.style.color = "rgba(255,255,255,0.5)";
+    statusText.style.display = 'block';
+
     const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: true, // Need video to trigger the picker
-      audio: true  // Request audio track
+      video: { width: 1, height: 1 }, 
+      audio: true
     });
 
-    // We don't need the video, just the audio
     stream.getVideoTracks().forEach(t => t.stop());
     const audioTracks = stream.getAudioTracks();
     
     if (audioTracks.length === 0) {
-      alert("No audio detected. Make sure to check 'Share audio' in the bottom left of the sharing popup.");
+      statusText.innerText = "No audio found. You must check 'Share audio' in the popup.";
+      statusText.style.color = "#ff8888";
       return;
     }
 
@@ -59,19 +70,20 @@ audioBtn.addEventListener('click', async () => {
     source.connect(analyser);
 
     audioData = new Uint8Array(analyser.frequencyBinCount);
+    
+    // Success UI
     audioBtn.innerText = "🎵 Music Connected";
     audioBtn.style.borderColor = "rgba(100, 255, 100, 0.5)";
     audioBtn.style.color = "rgba(100, 255, 100, 0.8)";
+    statusText.style.display = 'none';
 
-    // Function to update audio data every frame
     function updateAudio() {
       if (!audioData) return;
       analyser.getByteFrequencyData(audioData);
       
-      // Get average bass (first few bins)
       let bassSum = 0;
       for (let i = 2; i < 10; i++) bassSum += audioData[i];
-      bassLevel = bassSum / (8 * 255); // Normalize 0 to 1
+      bassLevel = bassSum / (8 * 255); 
       
       requestAnimationFrame(updateAudio);
     }
@@ -79,7 +91,8 @@ audioBtn.addEventListener('click', async () => {
 
   } catch (err) {
     console.error("Audio capture failed:", err);
-    alert("Could not capture audio. You must click 'Share audio' in the popup.");
+    statusText.innerText = `Error: ${err.message}. (Are you testing on localhost or HTTPS?)`;
+    statusText.style.color = "#ff8888";
   }
 });
 
@@ -135,12 +148,9 @@ function step() {
     for (const ex of explosions) ex.life -= EXPLOSION_DECAY;
     explosions = explosions.filter(ex => ex.life > 0);
 
-    // --- Audio Reactivity Logic ---
-    // If music is playing, the flow field gets stronger and faster
     const currentFlowStrength = BASE_FLOW_STRENGTH + (bassLevel * 0.4);
     const currentMaxSpeed = 2.2 + (bassLevel * 3.0);
 
-    // --- pass 1: steer + move ---
     for (const p of particles) {
       const angle = valueNoise(
         p.x * BASE_NOISE_SCALE + t,
@@ -170,7 +180,6 @@ function step() {
         if (ex_dist2 < ex_radius * ex_radius) {
           const ed = Math.sqrt(ex_dist2) || 1;
           const efall = (ex_radius - ed) / ex_radius;
-          // Make explosions stronger with bass
           const currentExplosionPower = EXPLOSION_POWER + (bassLevel * 20);
           p.vx += (ex_dx / ed) * efall * currentExplosionPower * ex.life;
           p.vy += (ex_dy / ed) * efall * currentExplosionPower * ex.life;
@@ -196,14 +205,12 @@ function step() {
     }
   }
 
-  // --- draw ---
   ctx.fillStyle = 'rgba(10, 10, 18, 0.25)';
   ctx.fillRect(0, 0, W, H);
 
   for (const p of particles) {
     ctx.beginPath();
     ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-    // Hue shifts slightly with bass
     const hue = ((p.x + p.y) * 0.15 + (bassLevel * 40)) % 360;
     ctx.fillStyle = `hsl(${hue}, 90%, 65%)`;
     ctx.fill();
@@ -237,7 +244,6 @@ function step() {
     ctx.stroke();
   }
 
-  // --- HUD ---
   ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
   ctx.font = '12px monospace';
   ctx.fillText('move: attract   hold: repel   click: explode   space: pause   R: shuffle', 16, H - 16);
