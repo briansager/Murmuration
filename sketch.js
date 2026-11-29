@@ -16,6 +16,8 @@ window.addEventListener('mousemove', e => {
 });
 
 const PARTICLE_COUNT = 800;
+const LINK_DISTANCE = 90;     // max px between two dots to draw a line
+const LINK_COUNT = 120;       // only link the first N particles (perf guard)
 const particles = [];
 
 for (let i = 0; i < PARTICLE_COUNT; i++) {
@@ -33,8 +35,8 @@ function step() {
   ctx.fillStyle = 'rgba(10, 10, 18, 0.25)';
   ctx.fillRect(0, 0, W, H);
 
+  // --- pass 1: move every particle ---
   for (const p of particles) {
-    // gentle drift
     p.x += p.vx;
     p.y += p.vy;
 
@@ -58,12 +60,34 @@ function step() {
     // damping so it doesn't run away
     p.vx *= 0.985;
     p.vy *= 0.985;
+  }
 
-    // draw
+  // --- pass 2: draw dots ---
+  for (const p of particles) {
     ctx.beginPath();
     ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
     ctx.fillStyle = `hsl(${(p.x + p.y) * 0.15 % 360}, 90%, 65%)`;
     ctx.fill();
+  }
+
+  // --- pass 3: draw constellation links ---
+  for (let i = 0; i < LINK_COUNT; i++) {
+    const a = particles[i];
+    for (let j = i + 1; j < LINK_COUNT; j++) {
+      const b = particles[j];
+      const dx = a.x - b.x;
+      const dy = a.y - b.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < LINK_DISTANCE) {
+        const alpha = 1 - dist / LINK_DISTANCE;
+        ctx.strokeStyle = `rgba(150, 200, 255, ${alpha * 0.4})`;
+        ctx.lineWidth = 0.6;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+    }
   }
 
   requestAnimationFrame(step);
