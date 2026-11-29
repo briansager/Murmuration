@@ -56,8 +56,9 @@ try {
 
   // ---------- audio setup ----------
   let audioData = null;
-  let bassLevel = 0;     // Raw bass level
-  let smoothBass = 0;    // Smoothed bass level for physics
+  let bassLevel = 0;     
+  let smoothBass = 0;    
+  let audioReady = false;
 
   audioBtn.addEventListener('click', async () => {
     statusText.style.display = 'none';
@@ -94,6 +95,7 @@ try {
       source.connect(analyser);
 
       audioData = new Uint8Array(analyser.frequencyBinCount);
+      audioReady = true;
       
       audioBtn.innerText = "🎵 Music Connected";
       audioBtn.style.borderColor = "rgba(100, 255, 100, 0.5)";
@@ -104,13 +106,13 @@ try {
         if (!audioData) return;
         analyser.getByteFrequencyData(audioData);
         
-        // Get average bass (bins 2 through 8)
+        // Average the bass frequencies
         let bassSum = 0;
         for (let i = 2; i < 8; i++) bassSum += audioData[i];
-        bassLevel = bassSum / (6 * 255); // 0.0 to 1.0
+        bassLevel = bassSum / (6 * 255); 
         
-        // Smooth the bass so it doesn't teleport physics
-        smoothBass += (bassLevel - smoothBass) * 0.1; 
+        // Smooth it
+        smoothBass += (bassLevel - smoothBass) * 0.15; 
         
         requestAnimationFrame(updateAudio);
       }
@@ -144,7 +146,6 @@ try {
   const LINK_DISTANCE = 90;
   const LINK_COUNT = 120;
 
-  // Adjusted base physics
   const BASE_NOISE_SCALE = 0.0018;
   const BASE_FLOW_STRENGTH = 0.12;
   const FLOW_TIME_SPEED = 0.0004;
@@ -176,10 +177,10 @@ try {
       for (const ex of explosions) ex.life -= EXPLOSION_DECAY;
       explosions = explosions.filter(ex => ex.life > 0);
 
-      // --- NEW: Subtle audio reactivity ---
-      // Instead of multiplying by 0.4 (which is 40x stronger), we do 0.08 (8x stronger)
-      const currentFlowStrength = BASE_FLOW_STRENGTH + (smoothBass * 0.08);
-      const currentMaxSpeed = 2.2 + (smoothBass * 0.8);
+      // --- Audio Reactivity (Hard Capped) ---
+      const currentFlowStrength = BASE_FLOW_STRENGTH + (smoothBass * 0.1);
+      // Hard cap speed so it can NEVER fly off screen
+      const currentMaxSpeed = Math.min(2.2 + (smoothBass * 1.5), 4.5); 
 
       for (const p of particles) {
         const angle = valueNoise(
@@ -210,8 +211,7 @@ try {
           if (ex_dist2 < ex_radius * ex_radius) {
             const ed = Math.sqrt(ex_dist2) || 1;
             const efall = (ex_radius - ed) / ex_radius;
-            // Explosion gets a slight bass boost, but capped
-            const currentExplosionPower = EXPLOSION_POWER + (smoothBass * 15);
+            const currentExplosionPower = EXPLOSION_POWER + (smoothBass * 10);
             p.vx += (ex_dx / ed) * efall * currentExplosionPower * ex.life;
             p.vy += (ex_dy / ed) * efall * currentExplosionPower * ex.life;
           }
@@ -221,6 +221,7 @@ try {
         p.vy *= 0.96;
         const speed = Math.hypot(p.vx, p.vy);
         
+        // Enforce the hard cap
         if (speed > currentMaxSpeed) {
           p.vx = (p.vx / speed) * currentMaxSpeed;
           p.vy = (p.vy / speed) * currentMaxSpeed;
@@ -239,17 +240,14 @@ try {
     ctx.fillStyle = 'rgba(10, 10, 18, 0.25)';
     ctx.fillRect(0, 0, W, H);
 
-    // Draw dots
     for (const p of particles) {
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-      // Hue pulses slightly, but doesn't spin wildly
       const hue = ((p.x + p.y) * 0.15 + (smoothBass * 20)) % 360;
       ctx.fillStyle = `hsl(${hue}, 90%, 65%)`;
       ctx.fill();
     }
 
-    // Draw links
     for (let i = 0; i < LINK_COUNT; i++) {
       const a = particles[i];
       for (let j = i + 1; j < LINK_COUNT; j++) {
@@ -259,7 +257,6 @@ try {
         const dist = Math.sqrt(dx * dx + dy * dy);
         if (dist < LINK_DISTANCE) {
           const alpha = 1 - dist / LINK_DISTANCE;
-          // Links flash brighter on bass hits
           ctx.strokeStyle = `rgba(150, 200, 255, ${alpha * (0.4 + smoothBass * 0.6)})`;
           ctx.lineWidth = 0.6 + smoothBass;
           ctx.beginPath();
@@ -270,7 +267,6 @@ try {
       }
     }
 
-    // Draw explosions
     for (const ex of explosions) {
       const r = (1 - ex.life) * 260;
       ctx.beginPath();
@@ -285,13 +281,16 @@ try {
     ctx.font = '12px monospace';
     ctx.fillText('move: attract   hold: repel   click: explode   space: pause   R: shuffle', 16, H - 16);
 
-    // NEW: Visual Audio Meter
-    if (audioData) {
+    // Always draw the audio meter if audio is ready
+    if (audioReady) {
       ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
-      ctx.fillRect(16, H - 40, 200, 8); // Background bar
+      ctx.fillRect(16, H - 40, 200, 8); 
       
-      ctx.fillStyle = `hsl(${(smoothBass * 120)}, 90%, 60%)`; // Green to Red
-      ctx.fillRect(16, H - 40, 200 * smoothBass, 8); // Meter fill
+      // The bar fills up based on bass
+      const barWidth = Math.min(200 * (smoothBass * 3), 200); // Amplify for visibility
+      
+      ctx.fillStyle = `hsl(${120 - (smoothBass * 120)}, 90%, 60%)`; 
+      ctx.fillRect(16, H - 40, barWidth, 8); 
       
       ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
       ctx.fillText('AUDIO INPUT', 16, H - 48);
