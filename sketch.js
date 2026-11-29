@@ -106,13 +106,12 @@ try {
         if (!audioData) return;
         analyser.getByteFrequencyData(audioData);
         
-        // Average the bass frequencies
+        // Look at higher bass bins (4 to 12) to avoid low-frequency DC hums
         let bassSum = 0;
-        for (let i = 2; i < 8; i++) bassSum += audioData[i];
-        bassLevel = bassSum / (6 * 255); 
+        for (let i = 4; i < 12; i++) bassSum += audioData[i];
+        bassLevel = bassSum / (8 * 255); 
         
-        // Smooth it
-        smoothBass += (bassLevel - smoothBass) * 0.15; 
+        smoothBass += (bassLevel - smoothBass) * 0.2; 
         
         requestAnimationFrame(updateAudio);
       }
@@ -177,19 +176,15 @@ try {
       for (const ex of explosions) ex.life -= EXPLOSION_DECAY;
       explosions = explosions.filter(ex => ex.life > 0);
 
-      // --- Audio Reactivity (Hard Capped) ---
-      const currentFlowStrength = BASE_FLOW_STRENGTH + (smoothBass * 0.1);
-      // Hard cap speed so it can NEVER fly off screen
-      const currentMaxSpeed = Math.min(2.2 + (smoothBass * 1.5), 4.5); 
-
+      // NO AUDIO INFLUENCE ON PHYSICS. Fixed base constants.
       for (const p of particles) {
         const angle = valueNoise(
           p.x * BASE_NOISE_SCALE + t,
           p.y * BASE_NOISE_SCALE + t
         ) * Math.PI * 4;
         
-        p.vx += Math.cos(angle) * currentFlowStrength;
-        p.vy += Math.sin(angle) * currentFlowStrength;
+        p.vx += Math.cos(angle) * BASE_FLOW_STRENGTH;
+        p.vy += Math.sin(angle) * BASE_FLOW_STRENGTH;
 
         const dx = mouse.x - p.x;
         const dy = mouse.y - p.y;
@@ -211,20 +206,19 @@ try {
           if (ex_dist2 < ex_radius * ex_radius) {
             const ed = Math.sqrt(ex_dist2) || 1;
             const efall = (ex_radius - ed) / ex_radius;
-            const currentExplosionPower = EXPLOSION_POWER + (smoothBass * 10);
-            p.vx += (ex_dx / ed) * efall * currentExplosionPower * ex.life;
-            p.vy += (ex_dy / ed) * efall * currentExplosionPower * ex.life;
+            p.vx += (ex_dx / ed) * efall * EXPLOSION_POWER * ex.life;
+            p.vy += (ex_dy / ed) * efall * EXPLOSION_POWER * ex.life;
           }
         }
 
         p.vx *= 0.96;
         p.vy *= 0.96;
         const speed = Math.hypot(p.vx, p.vy);
+        const MAX_SPEED = 2.2;
         
-        // Enforce the hard cap
-        if (speed > currentMaxSpeed) {
-          p.vx = (p.vx / speed) * currentMaxSpeed;
-          p.vy = (p.vy / speed) * currentMaxSpeed;
+        if (speed > MAX_SPEED) {
+          p.vx = (p.vx / speed) * MAX_SPEED;
+          p.vy = (p.vy / speed) * MAX_SPEED;
         }
 
         p.x += p.vx;
@@ -240,14 +234,18 @@ try {
     ctx.fillStyle = 'rgba(10, 10, 18, 0.25)';
     ctx.fillRect(0, 0, W, H);
 
+    // DRAW PARTICLES (Audio makes them larger)
+    const audioSizeBoost = smoothBass * 5; 
+    
     for (const p of particles) {
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, p.r + audioSizeBoost, 0, Math.PI * 2);
       const hue = ((p.x + p.y) * 0.15 + (smoothBass * 20)) % 360;
       ctx.fillStyle = `hsl(${hue}, 90%, 65%)`;
       ctx.fill();
     }
 
+    // DRAW LINKS (Audio makes them brighter and thicker)
     for (let i = 0; i < LINK_COUNT; i++) {
       const a = particles[i];
       for (let j = i + 1; j < LINK_COUNT; j++) {
@@ -257,8 +255,9 @@ try {
         const dist = Math.sqrt(dx * dx + dy * dy);
         if (dist < LINK_DISTANCE) {
           const alpha = 1 - dist / LINK_DISTANCE;
-          ctx.strokeStyle = `rgba(150, 200, 255, ${alpha * (0.4 + smoothBass * 0.6)})`;
-          ctx.lineWidth = 0.6 + smoothBass;
+          // Flash brighter on bass
+          ctx.strokeStyle = `rgba(150, 200, 255, ${alpha * (0.4 + smoothBass * 1.5)})`;
+          ctx.lineWidth = 0.6 + (smoothBass * 2);
           ctx.beginPath();
           ctx.moveTo(a.x, a.y);
           ctx.lineTo(b.x, b.y);
@@ -286,8 +285,8 @@ try {
       ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
       ctx.fillRect(16, H - 40, 200, 8); 
       
-      // The bar fills up based on bass
-      const barWidth = Math.min(200 * (smoothBass * 3), 200); // Amplify for visibility
+      // Visual meter scaled for visibility
+      const barWidth = Math.min(200 * (smoothBass * 5), 200); 
       
       ctx.fillStyle = `hsl(${120 - (smoothBass * 120)}, 90%, 60%)`; 
       ctx.fillRect(16, H - 40, barWidth, 8); 
