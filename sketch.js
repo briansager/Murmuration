@@ -51,7 +51,7 @@ try {
   });
   window.addEventListener('keydown', e => {
     if (e.code === 'Space') { paused = !paused; e.preventDefault(); }
-    if (e.code === 'KeyR') { t = Math.random() * 1000; }
+    if (e.code === 'KeyR') { t = Math.random() * 1000; } // R randomizes flow
   });
 
   // ---------- audio setup ----------
@@ -106,12 +106,13 @@ try {
         if (!audioData) return;
         analyser.getByteFrequencyData(audioData);
         
-        // Look at higher bass bins (4 to 12) to avoid low-frequency DC hums
+        // SKIP bins 0-3. They are usually DC offset/silence and cause the "maxed out" bug.
+        // We look at bins 4 through 12 for the kick drum / bassline.
         let bassSum = 0;
         for (let i = 4; i < 12; i++) bassSum += audioData[i];
         bassLevel = bassSum / (8 * 255); 
         
-        smoothBass += (bassLevel - smoothBass) * 0.2; 
+        smoothBass += (bassLevel - smoothBass) * 0.15; 
         
         requestAnimationFrame(updateAudio);
       }
@@ -167,7 +168,8 @@ try {
     });
   }
 
-  let t = 0;
+  // THIS IS THE FIX: Randomize the starting time so the flow field is different every load
+  let t = Math.random() * 1000;
 
   function step() {
     if (!paused) {
@@ -176,15 +178,20 @@ try {
       for (const ex of explosions) ex.life -= EXPLOSION_DECAY;
       explosions = explosions.filter(ex => ex.life > 0);
 
-      // NO AUDIO INFLUENCE ON PHYSICS. Fixed base constants.
+      // Audio gently increases flow strength, but never enough to break the simulation
+      const currentFlowStrength = BASE_FLOW_STRENGTH + (smoothBass * 0.1);
+      
+      // Hard cap on speed so they can NEVER form straight lines and fly off screen
+      const currentMaxSpeed = Math.min(2.2 + (smoothBass * 1.5), 4.5);
+
       for (const p of particles) {
         const angle = valueNoise(
           p.x * BASE_NOISE_SCALE + t,
           p.y * BASE_NOISE_SCALE + t
         ) * Math.PI * 4;
         
-        p.vx += Math.cos(angle) * BASE_FLOW_STRENGTH;
-        p.vy += Math.sin(angle) * BASE_FLOW_STRENGTH;
+        p.vx += Math.cos(angle) * currentFlowStrength;
+        p.vy += Math.sin(angle) * currentFlowStrength;
 
         const dx = mouse.x - p.x;
         const dy = mouse.y - p.y;
@@ -214,11 +221,10 @@ try {
         p.vx *= 0.96;
         p.vy *= 0.96;
         const speed = Math.hypot(p.vx, p.vy);
-        const MAX_SPEED = 2.2;
         
-        if (speed > MAX_SPEED) {
-          p.vx = (p.vx / speed) * MAX_SPEED;
-          p.vy = (p.vy / speed) * MAX_SPEED;
+        if (speed > currentMaxSpeed) {
+          p.vx = (p.vx / speed) * currentMaxSpeed;
+          p.vy = (p.vy / speed) * currentMaxSpeed;
         }
 
         p.x += p.vx;
@@ -235,7 +241,7 @@ try {
     ctx.fillRect(0, 0, W, H);
 
     // DRAW PARTICLES (Audio makes them larger)
-    const audioSizeBoost = smoothBass * 5; 
+    const audioSizeBoost = smoothBass * 4; 
     
     for (const p of particles) {
       ctx.beginPath();
@@ -255,7 +261,6 @@ try {
         const dist = Math.sqrt(dx * dx + dy * dy);
         if (dist < LINK_DISTANCE) {
           const alpha = 1 - dist / LINK_DISTANCE;
-          // Flash brighter on bass
           ctx.strokeStyle = `rgba(150, 200, 255, ${alpha * (0.4 + smoothBass * 1.5)})`;
           ctx.lineWidth = 0.6 + (smoothBass * 2);
           ctx.beginPath();
@@ -280,12 +285,10 @@ try {
     ctx.font = '12px monospace';
     ctx.fillText('move: attract   hold: repel   click: explode   space: pause   R: shuffle', 16, H - 16);
 
-    // Always draw the audio meter if audio is ready
     if (audioReady) {
       ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
       ctx.fillRect(16, H - 40, 200, 8); 
       
-      // Visual meter scaled for visibility
       const barWidth = Math.min(200 * (smoothBass * 5), 200); 
       
       ctx.fillStyle = `hsl(${120 - (smoothBass * 120)}, 90%, 60%)`; 
