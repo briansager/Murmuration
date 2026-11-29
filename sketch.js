@@ -51,7 +51,7 @@ try {
   });
   window.addEventListener('keydown', e => {
     if (e.code === 'Space') { paused = !paused; e.preventDefault(); }
-    if (e.code === 'KeyR') { t = Math.random() * 1000; } // R randomizes flow
+    if (e.code === 'KeyR') { t = Math.random() * 1000; }
   });
 
   // ---------- audio setup ----------
@@ -106,13 +106,13 @@ try {
         if (!audioData) return;
         analyser.getByteFrequencyData(audioData);
         
-        // SKIP bins 0-3. They are usually DC offset/silence and cause the "maxed out" bug.
-        // We look at bins 4 through 12 for the kick drum / bassline.
+        // Look at bins 4-12 for the kick drum
         let bassSum = 0;
         for (let i = 4; i < 12; i++) bassSum += audioData[i];
         bassLevel = bassSum / (8 * 255); 
         
-        smoothBass += (bassLevel - smoothBass) * 0.15; 
+        // Smooth it so it pulses rather than jittering
+        smoothBass += (bassLevel - smoothBass) * 0.2; 
         
         requestAnimationFrame(updateAudio);
       }
@@ -147,8 +147,9 @@ try {
   const LINK_COUNT = 120;
 
   const BASE_NOISE_SCALE = 0.0018;
-  const BASE_FLOW_STRENGTH = 0.12;
-  const FLOW_TIME_SPEED = 0.0004;
+  const BASE_FLOW_STRENGTH = 0.15; 
+  // INCREASED TIME SPEED: This makes the currents constantly morph
+  const FLOW_TIME_SPEED = 0.002; 
 
   const MOUSE_RADIUS = 220;
   const MOUSE_PULL = 0.06;
@@ -162,13 +163,13 @@ try {
     particles.push({
       x: Math.random() * W,
       y: Math.random() * H,
-      vx: 0,
-      vy: 0,
+      vx: (Math.random() - 0.5) * 2,
+      vy: (Math.random() - 0.5) * 2,
       r: Math.random() * 1.8 + 0.4,
     });
   }
 
-  // THIS IS THE FIX: Randomize the starting time so the flow field is different every load
+  // Start at a random time so the pattern is different every load
   let t = Math.random() * 1000;
 
   function step() {
@@ -178,11 +179,9 @@ try {
       for (const ex of explosions) ex.life -= EXPLOSION_DECAY;
       explosions = explosions.filter(ex => ex.life > 0);
 
-      // Audio gently increases flow strength, but never enough to break the simulation
-      const currentFlowStrength = BASE_FLOW_STRENGTH + (smoothBass * 0.1);
-      
-      // Hard cap on speed so they can NEVER form straight lines and fly off screen
-      const currentMaxSpeed = Math.min(2.2 + (smoothBass * 1.5), 4.5);
+      // AUDIO DRIVES SPEED: The beat pushes the particles harder
+      const currentFlowStrength = BASE_FLOW_STRENGTH + (smoothBass * 0.3);
+      const currentMaxSpeed = 3.0 + (smoothBass * 5.0);
 
       for (const p of particles) {
         const angle = valueNoise(
@@ -218,10 +217,12 @@ try {
           }
         }
 
-        p.vx *= 0.96;
-        p.vy *= 0.96;
+        // Less friction so they flow freely
+        p.vx *= 0.97;
+        p.vy *= 0.97;
         const speed = Math.hypot(p.vx, p.vy);
         
+        // Speed cap based on audio
         if (speed > currentMaxSpeed) {
           p.vx = (p.vx / speed) * currentMaxSpeed;
           p.vy = (p.vy / speed) * currentMaxSpeed;
@@ -240,7 +241,7 @@ try {
     ctx.fillStyle = 'rgba(10, 10, 18, 0.25)';
     ctx.fillRect(0, 0, W, H);
 
-    // DRAW PARTICLES (Audio makes them larger)
+    // Draw particles with audio size boost
     const audioSizeBoost = smoothBass * 4; 
     
     for (const p of particles) {
@@ -251,7 +252,7 @@ try {
       ctx.fill();
     }
 
-    // DRAW LINKS (Audio makes them brighter and thicker)
+    // Draw links
     for (let i = 0; i < LINK_COUNT; i++) {
       const a = particles[i];
       for (let j = i + 1; j < LINK_COUNT; j++) {
@@ -271,6 +272,7 @@ try {
       }
     }
 
+    // Draw explosions
     for (const ex of explosions) {
       const r = (1 - ex.life) * 260;
       ctx.beginPath();
@@ -280,7 +282,7 @@ try {
       ctx.stroke();
     }
 
-    // ---------- HUD ----------
+    // HUD
     ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
     ctx.font = '12px monospace';
     ctx.fillText('move: attract   hold: repel   click: explode   space: pause   R: shuffle', 16, H - 16);
