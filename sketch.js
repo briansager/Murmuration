@@ -1,4 +1,3 @@
-// Wrap everything in a try/catch so errors show up
 try {
   const canvas = document.getElementById('c');
   const ctx = canvas.getContext('2d');
@@ -34,15 +33,17 @@ try {
     document.body.appendChild(container);
   }
 
-  // ---------- input state ----------
-  const mouse = { x: W / 2, y: H / 2, down: false };
+  // ---------- Input state ----------
+  const mouse = { x: W / 2, y: H / 2, down: false, active: false };
   let paused = false;
   let explosions = [];
 
   window.addEventListener('mousemove', e => {
     mouse.x = e.clientX;
     mouse.y = e.clientY;
+    mouse.active = true;
   });
+  window.addEventListener('mouseleave', () => { mouse.active = false; });
   window.addEventListener('mousedown', () => { mouse.down = true; });
   window.addEventListener('mouseup', () => { mouse.down = false; });
   window.addEventListener('click', e => {
@@ -51,13 +52,17 @@ try {
   });
   window.addEventListener('keydown', e => {
     if (e.code === 'Space') { paused = !paused; e.preventDefault(); }
-    if (e.code === 'KeyR') { t = Math.random() * 1000; }
+    if (e.code === 'KeyR') { 
+      t = Math.random() * 1000; 
+      scatterParticles();
+    }
   });
 
-  // ---------- audio setup ----------
+  // ---------- Audio setup ----------
   let audioData = null;
   let bassLevel = 0;     
-  let smoothBass = 0;    
+  let smoothBass = 0;
+  let smoothHigh = 0;
   let audioReady = false;
 
   audioBtn.addEventListener('click', async () => {
@@ -106,13 +111,17 @@ try {
         if (!audioData) return;
         analyser.getByteFrequencyData(audioData);
         
-        // Look at bins 4-12 for the kick drum
+        // Bass (kick drum)
         let bassSum = 0;
-        for (let i = 4; i < 12; i++) bassSum += audioData[i];
+        for (let i = 2; i < 10; i++) bassSum += audioData[i];
         bassLevel = bassSum / (8 * 255); 
-        
-        // Smooth it so it pulses rather than jittering
-        smoothBass += (bassLevel - smoothBass) * 0.2; 
+        smoothBass += (bassLevel - smoothBass) * 0.22;
+
+        // Mids/Highs (melody/snares)
+        let highSum = 0;
+        for (let i = 20; i < 60; i++) highSum += audioData[i];
+        const highLevel = highSum / (40 * 255);
+        smoothHigh += (highLevel - smoothHigh) * 0.2;
         
         requestAnimationFrame(updateAudio);
       }
@@ -125,85 +134,147 @@ try {
     }
   });
 
-  // ---------- tiny value noise ----------
-  function hash(x, y) {
-    let n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+  // ---------- 3D Value Noise & Curl Field ----------
+  function hash3(x, y, z) {
+    let n = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453123;
     return n - Math.floor(n);
   }
   function smooth(t) { return t * t * (3 - 2 * t); }
-  function valueNoise(x, y) {
-    const xi = Math.floor(x), yi = Math.floor(y);
-    const xf = x - xi, yf = y - yi;
-    const a = hash(xi, yi);
-    const b = hash(xi + 1, yi);
-    const c = hash(xi, yi + 1);
-    const d = hash(xi + 1, yi + 1);
-    const u = smooth(xf), v = smooth(yf);
-    return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
+  function lerp(a, b, t) { return a + t * (b - a); }
+
+  function noise3D(x, y, z) {
+    const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+    const xf = x - xi, yf = y - yi, zf = z - zi;
+    const u = smooth(xf), v = smooth(yf), w = smooth(zf);
+
+    const c000 = hash3(xi,     yi,     zi);
+    const c100 = hash3(xi + 1, yi,     zi);
+    const c010 = hash3(xi,     yi + 1, zi);
+    const c110 = hash3(xi + 1, yi + 1, zi);
+    const c001 = hash3(xi,     yi,     zi + 1);
+    const c101 = hash3(xi + 1, yi,     zi + 1);
+    const c011 = hash3(xi,     yi + 1, zi + 1);
+    const c111 = hash3(xi + 1, yi + 1, zi + 1);
+
+    const x00 = lerp(c000, c100, u);
+    const x10 = lerp(c010, c110, u);
+    const x01 = lerp(c001, c101, u);
+    const x11 = lerp(c011, c111, u);
+
+    const y0 = lerp(x00, x10, v);
+    const y1 = lerp(x01, x11, v);
+
+    return lerp(y0, y1, w);
   }
 
-  const PARTICLE_COUNT = 800;
-  const LINK_DISTANCE = 90;
-  const LINK_COUNT = 120;
+  // Curl noise prevents particles from ever collapsing into lines or sinks
+  function getCurlForce(x, y, z) {
+    const eps = 0.01;
+    const n1 = noise3D(x, y + eps, z);
+    const n2 = noise3D(x, y - eps, z);
+    const n3 = noise3D(x + eps, y, z);
+    const n4 = noise3D(x - eps, y, z);
 
-  const BASE_NOISE_SCALE = 0.0018;
-  const BASE_FLOW_STRENGTH = 0.15; 
-  // INCREASED TIME SPEED: This makes the currents constantly morph
-  const FLOW_TIME_SPEED = 0.002; 
+    // Partial derivatives rotated 90 degrees -> incompressible swirling flow
+    const dx = (n1 - n2) / (2 * eps);
+    const dy = -(n3 - n4) / (2 * eps);
+    return { x: dx, y: dy };
+  }
+
+  // ---------- Particles ----------
+  const PARTICLE_COUNT = 750;
+  const LINK_DISTANCE = 75;
+  const BASE_NOISE_SCALE = 0.0022;
+  const BASE_FLOW_STRENGTH = 0.035;
+  const FLOW_TIME_SPEED = 0.0035;
 
   const MOUSE_RADIUS = 220;
-  const MOUSE_PULL = 0.06;
-  const MOUSE_REPEL = 0.14;
+  const MOUSE_PULL = 0.08;
+  const MOUSE_REPEL = 0.22;
   const EXPLOSION_POWER = 18;
   const EXPLOSION_DECAY = 0.03;
 
   const particles = [];
 
+  function scatterParticles() {
+    for (const p of particles) {
+      p.x = Math.random() * W;
+      p.y = Math.random() * H;
+      p.vx = (Math.random() - 0.5) * 4;
+      p.vy = (Math.random() - 0.5) * 4;
+    }
+  }
+
   for (let i = 0; i < PARTICLE_COUNT; i++) {
     particles.push({
       x: Math.random() * W,
       y: Math.random() * H,
-      vx: (Math.random() - 0.5) * 2,
-      vy: (Math.random() - 0.5) * 2,
-      r: Math.random() * 1.8 + 0.4,
+      vx: (Math.random() - 0.5) * 3,
+      vy: (Math.random() - 0.5) * 3,
+      r: Math.random() * 1.6 + 0.6,
+      // Individual traits so particles don't lock onto identical tracks
+      speedMult: 0.8 + Math.random() * 0.45,
+      phase: Math.random() * Math.PI * 2
     });
   }
 
-  // Start at a random time so the pattern is different every load
   let t = Math.random() * 1000;
 
   function step() {
     if (!paused) {
-      t += FLOW_TIME_SPEED;
+      // Time speeds up slightly on bass hits so patterns morph with the beat
+      t += FLOW_TIME_SPEED + (smoothBass * 0.012);
 
       for (const ex of explosions) ex.life -= EXPLOSION_DECAY;
       explosions = explosions.filter(ex => ex.life > 0);
 
-      // AUDIO DRIVES SPEED: The beat pushes the particles harder
-      const currentFlowStrength = BASE_FLOW_STRENGTH + (smoothBass * 0.3);
-      const currentMaxSpeed = 3.0 + (smoothBass * 5.0);
+      const currentFlowStrength = BASE_FLOW_STRENGTH + (smoothBass * 0.07);
+      const currentMaxSpeed = (3.2 + (smoothBass * 4.5));
 
-      for (const p of particles) {
-        const angle = valueNoise(
-          p.x * BASE_NOISE_SCALE + t,
-          p.y * BASE_NOISE_SCALE + t
-        ) * Math.PI * 4;
-        
-        p.vx += Math.cos(angle) * currentFlowStrength;
-        p.vy += Math.sin(angle) * currentFlowStrength;
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const p = particles[i];
 
-        const dx = mouse.x - p.x;
-        const dy = mouse.y - p.y;
-        const dist2 = dx * dx + dy * dy;
-        if (dist2 < MOUSE_RADIUS * MOUSE_RADIUS) {
-          const d = Math.sqrt(dist2) || 1;
-          const falloff = (MOUSE_RADIUS - d) / MOUSE_RADIUS;
-          const sign = mouse.down ? -1 : 1;
-          const strength = mouse.down ? MOUSE_REPEL : MOUSE_PULL;
-          p.vx += (dx / d) * falloff * sign * strength;
-          p.vy += (dy / d) * falloff * sign * strength;
+        // 1. Multi-layered 3D Curl Flow (macro currents + fine turbulence)
+        const curl1 = getCurlForce(p.x * BASE_NOISE_SCALE, p.y * BASE_NOISE_SCALE, t);
+        const curl2 = getCurlForce(p.x * BASE_NOISE_SCALE * 2.5, p.y * BASE_NOISE_SCALE * 2.5, t * 1.5);
+
+        p.vx += (curl1.x + curl2.x * 0.35) * currentFlowStrength * p.speedMult;
+        p.vy += (curl1.y + curl2.y * 0.35) * currentFlowStrength * p.speedMult;
+
+        // 2. Subtle organic flutter (keeps murmuration alive & prevents line clumping)
+        p.vx += Math.cos(t * 15 + p.phase) * 0.03;
+        p.vy += Math.sin(t * 15 + p.phase) * 0.03;
+
+        // 3. Lightweight local separation (check 6 neighbors so they never stack into 1 line)
+        for (let k = 1; k <= 6; k++) {
+          const other = particles[(i + k * 17) % PARTICLE_COUNT];
+          const sdx = p.x - other.x;
+          const sdy = p.y - other.y;
+          const sdist2 = sdx * sdx + sdy * sdy;
+          if (sdist2 > 0.01 && sdist2 < 484) { // 22px separation radius
+            const sdist = Math.sqrt(sdist2);
+            const push = (22 - sdist) / 22 * 0.06;
+            p.vx += (sdx / sdist) * push;
+            p.vy += (sdy / sdist) * push;
+          }
         }
 
+        // 4. Mouse interaction
+        if (mouse.active) {
+          const dx = mouse.x - p.x;
+          const dy = mouse.y - p.y;
+          const dist2 = dx * dx + dy * dy;
+          if (dist2 < MOUSE_RADIUS * MOUSE_RADIUS) {
+            const d = Math.sqrt(dist2) || 1;
+            const falloff = (MOUSE_RADIUS - d) / MOUSE_RADIUS;
+            const sign = mouse.down ? -1 : 1;
+            const strength = mouse.down ? MOUSE_REPEL : MOUSE_PULL;
+            p.vx += (dx / d) * falloff * sign * strength;
+            p.vy += (dy / d) * falloff * sign * strength;
+          }
+        }
+
+        // 5. Click explosions
         for (const ex of explosions) {
           const ex_dx = p.x - ex.x;
           const ex_dy = p.y - ex.y;
@@ -217,57 +288,63 @@ try {
           }
         }
 
-        // Less friction so they flow freely
-        p.vx *= 0.97;
-        p.vy *= 0.97;
+        // 6. Friction & Speed cap
+        p.vx *= 0.965;
+        p.vy *= 0.965;
         const speed = Math.hypot(p.vx, p.vy);
-        
-        // Speed cap based on audio
-        if (speed > currentMaxSpeed) {
-          p.vx = (p.vx / speed) * currentMaxSpeed;
-          p.vy = (p.vy / speed) * currentMaxSpeed;
+        const maxSpd = currentMaxSpeed * p.speedMult;
+
+        if (speed > maxSpd) {
+          p.vx = (p.vx / speed) * maxSpd;
+          p.vy = (p.vy / speed) * maxSpd;
         }
 
         p.x += p.vx;
         p.y += p.vy;
 
-        if (p.x < 0) p.x = W;
-        if (p.x > W) p.x = 0;
-        if (p.y < 0) p.y = H;
-        if (p.y > H) p.y = 0;
+        // Wrap edges smoothly
+        if (p.x < 0) p.x += W;
+        if (p.x > W) p.x -= W;
+        if (p.y < 0) p.y += H;
+        if (p.y > H) p.y -= H;
       }
     }
 
-    ctx.fillStyle = 'rgba(10, 10, 18, 0.25)';
+    // Trail fade
+    ctx.fillStyle = 'rgba(10, 10, 18, 0.22)';
     ctx.fillRect(0, 0, W, H);
 
-    // Draw particles with audio size boost
-    const audioSizeBoost = smoothBass * 4; 
+    const audioSizeBoost = smoothBass * 3.2; 
     
+    // Draw particles
     for (const p of particles) {
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.r + audioSizeBoost, 0, Math.PI * 2);
-      const hue = ((p.x + p.y) * 0.15 + (smoothBass * 20)) % 360;
-      ctx.fillStyle = `hsl(${hue}, 90%, 65%)`;
+      const hue = ((p.x * 0.12 + p.y * 0.12) + (t * 40) + (smoothHigh * 90)) % 360;
+      ctx.fillStyle = `hsl(${hue}, 88%, ${62 + smoothBass * 15}%)`;
       ctx.fill();
     }
 
-    // Draw links
-    for (let i = 0; i < LINK_COUNT; i++) {
+    // Draw constellation links across the whole flock (sampled efficiently)
+    ctx.lineWidth = 0.6 + (smoothBass * 1.5);
+    for (let i = 0; i < PARTICLE_COUNT; i += 2) {
       const a = particles[i];
-      for (let j = i + 1; j < LINK_COUNT; j++) {
-        const b = particles[j];
+      // Check a sliding window of neighbors so links appear everywhere on screen
+      for (let offset = 1; offset <= 18; offset++) {
+        const b = particles[(i + offset) % PARTICLE_COUNT];
         const dx = a.x - b.x;
         const dy = a.y - b.y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
-        if (dist < LINK_DISTANCE) {
-          const alpha = 1 - dist / LINK_DISTANCE;
-          ctx.strokeStyle = `rgba(150, 200, 255, ${alpha * (0.4 + smoothBass * 1.5)})`;
-          ctx.lineWidth = 0.6 + (smoothBass * 2);
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          ctx.stroke();
+        // Quick bounding box check before Math.sqrt
+        if (Math.abs(dx) < LINK_DISTANCE && Math.abs(dy) < LINK_DISTANCE) {
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          if (dist < LINK_DISTANCE) {
+            const alpha = (1 - dist / LINK_DISTANCE) * (0.35 + smoothBass * 0.9);
+            ctx.strokeStyle = `rgba(150, 205, 255, ${Math.min(alpha, 0.85)})`;
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.stroke();
+          }
         }
       }
     }
@@ -285,14 +362,13 @@ try {
     // HUD
     ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
     ctx.font = '12px monospace';
-    ctx.fillText('move: attract   hold: repel   click: explode   space: pause   R: shuffle', 16, H - 16);
+    ctx.fillText('move: attract   hold: repel   click: explode   space: pause   R: scatter & morph', 16, H - 16);
 
     if (audioReady) {
       ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
       ctx.fillRect(16, H - 40, 200, 8); 
       
-      const barWidth = Math.min(200 * (smoothBass * 5), 200); 
-      
+      const barWidth = Math.min(200 * (smoothBass * 4.5), 200); 
       ctx.fillStyle = `hsl(${120 - (smoothBass * 120)}, 90%, 60%)`; 
       ctx.fillRect(16, H - 40, barWidth, 8); 
       
