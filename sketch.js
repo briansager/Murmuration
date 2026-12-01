@@ -111,13 +111,11 @@ try {
         if (!audioData) return;
         analyser.getByteFrequencyData(audioData);
         
-        // Bass (kick drum)
         let bassSum = 0;
         for (let i = 2; i < 10; i++) bassSum += audioData[i];
         bassLevel = bassSum / (8 * 255); 
         smoothBass += (bassLevel - smoothBass) * 0.22;
 
-        // Mids/Highs (melody/snares)
         let highSum = 0;
         for (let i = 20; i < 60; i++) highSum += audioData[i];
         const highLevel = highSum / (40 * 255);
@@ -167,7 +165,6 @@ try {
     return lerp(y0, y1, w);
   }
 
-  // Curl noise prevents particles from ever collapsing into lines or sinks
   function getCurlForce(x, y, z) {
     const eps = 0.01;
     const n1 = noise3D(x, y + eps, z);
@@ -182,7 +179,7 @@ try {
 
   // ---------- Particles ----------
   const PARTICLE_COUNT = 750;
-  const LINK_DISTANCE = 75;
+  const LINK_DISTANCE = 65; // Shorter links look cleaner
   const BASE_NOISE_SCALE = 0.0022;
   const BASE_FLOW_STRENGTH = 0.035;
   const FLOW_TIME_SPEED = 0.0035;
@@ -238,19 +235,19 @@ try {
         p.vx += (curl1.x + curl2.x * 0.35) * currentFlowStrength * p.speedMult;
         p.vy += (curl1.y + curl2.y * 0.35) * currentFlowStrength * p.speedMult;
 
-        // 2. Subtle organic flutter
+        // 2. Organic flutter
         p.vx += Math.cos(t * 15 + p.phase) * 0.03;
         p.vy += Math.sin(t * 15 + p.phase) * 0.03;
 
-        // 3. Lightweight local separation
-        for (let k = 1; k <= 6; k++) {
+        // 3. Soft separation (reduced so they form cohesive streams instead of a blob)
+        for (let k = 1; k <= 4; k++) {
           const other = particles[(i + k * 17) % PARTICLE_COUNT];
           const sdx = p.x - other.x;
           const sdy = p.y - other.y;
           const sdist2 = sdx * sdx + sdy * sdy;
-          if (sdist2 > 0.01 && sdist2 < 484) {
+          if (sdist2 > 0.01 && sdist2 < 100) { // Reduced radius to 10px
             const sdist = Math.sqrt(sdist2);
-            const push = (22 - sdist) / 22 * 0.06;
+            const push = (10 - sdist) / 10 * 0.03; // Weaker push
             p.vx += (sdx / sdist) * push;
             p.vy += (sdy / sdist) * push;
           }
@@ -271,7 +268,7 @@ try {
           }
         }
 
-        // 5. Click explosions
+        // 5. Explosions
         for (const ex of explosions) {
           const ex_dx = p.x - ex.x;
           const ex_dy = p.y - ex.y;
@@ -285,7 +282,7 @@ try {
           }
         }
 
-        // 6. Friction & Speed cap
+        // 6. Friction
         p.vx *= 0.965;
         p.vy *= 0.965;
         const speed = Math.hypot(p.vx, p.vy);
@@ -306,42 +303,48 @@ try {
       }
     }
 
-    // Trail fade
-    ctx.fillStyle = 'rgba(10, 10, 18, 0.22)';
+    // Trail fade (slightly darker so the trails don't wash out the screen)
+    ctx.fillStyle = 'rgba(10, 10, 18, 0.3)';
     ctx.fillRect(0, 0, W, H);
 
-    // ---------- NEW: Center Circular Audio Visualizer ----------
+    // ---------- Refined Center Audio Visualizer ----------
     if (audioReady && audioData) {
       const centerX = W / 2;
       const centerY = H / 2;
       
-      // The circle "breathes" with the bass
-      const baseRadius = 80 + (smoothBass * 40); 
-      const numBars = audioData.length; // 128 frequency bins
+      const baseRadius = 90 + (smoothBass * 30); 
+      const numBars = audioData.length;
 
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 1.5; // Thinner bars look more elegant
       for (let i = 0; i < numBars; i++) {
-        const angle = (i / numBars) * Math.PI * 2 - Math.PI / 2; // Start at top
+        const angle = (i / numBars) * Math.PI * 2 - Math.PI / 2;
         const value = audioData[i] / 255;
-        const barHeight = value * 120; 
+        const barHeight = value * 140; 
 
         const x1 = centerX + Math.cos(angle) * baseRadius;
         const y1 = centerY + Math.sin(angle) * baseRadius;
         const x2 = centerX + Math.cos(angle) * (baseRadius + barHeight);
         const y2 = centerY + Math.sin(angle) * (baseRadius + barHeight);
 
-        // Cycle color based on the frequency bin and the high/mids
         const hue = (i * 2.5 + t * 20 + smoothHigh * 100) % 360;
-        ctx.strokeStyle = `hsla(${hue}, 90%, 65%, 0.85)`;
+        // Added transparency to the bars
+        ctx.strokeStyle = `hsla(${hue}, 90%, 65%, 0.7)`;
         
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
         ctx.stroke();
       }
+      
+      // Optional: draw a faint inner ring for a "mirrored" plugin look
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, baseRadius - 10, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(255, 255, 255, ${0.05 + smoothBass * 0.2})`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
     }
 
-    const audioSizeBoost = smoothBass * 3.2; 
+    const audioSizeBoost = smoothBass * 2.5; 
     
     // Draw particles
     for (const p of particles) {
@@ -352,19 +355,20 @@ try {
       ctx.fill();
     }
 
-    // Draw constellation links
-    ctx.lineWidth = 0.6 + (smoothBass * 1.5);
+    // Draw constellation links (shorter and softer)
+    ctx.lineWidth = 0.5 + (smoothBass * 1.2);
     for (let i = 0; i < PARTICLE_COUNT; i += 2) {
       const a = particles[i];
-      for (let offset = 1; offset <= 18; offset++) {
+      for (let offset = 1; offset <= 10; offset++) { // Reduced search window
         const b = particles[(i + offset) % PARTICLE_COUNT];
         const dx = a.x - b.x;
         const dy = a.y - b.y;
         if (Math.abs(dx) < LINK_DISTANCE && Math.abs(dy) < LINK_DISTANCE) {
           const dist = Math.sqrt(dx * dx + dy * dy);
           if (dist < LINK_DISTANCE) {
-            const alpha = (1 - dist / LINK_DISTANCE) * (0.35 + smoothBass * 0.9);
-            ctx.strokeStyle = `rgba(150, 205, 255, ${Math.min(alpha, 0.85)})`;
+            // Fade out much faster so links are subtle
+            const alpha = (1 - dist / LINK_DISTANCE) * (0.2 + smoothBass * 0.6);
+            ctx.strokeStyle = `rgba(150, 205, 255, ${Math.min(alpha, 0.6)})`;
             ctx.beginPath();
             ctx.moveTo(a.x, a.y);
             ctx.lineTo(b.x, b.y);
