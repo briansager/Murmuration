@@ -175,7 +175,6 @@ try {
     const n3 = noise3D(x + eps, y, z);
     const n4 = noise3D(x - eps, y, z);
 
-    // Partial derivatives rotated 90 degrees -> incompressible swirling flow
     const dx = (n1 - n2) / (2 * eps);
     const dy = -(n3 - n4) / (2 * eps);
     return { x: dx, y: dy };
@@ -212,7 +211,6 @@ try {
       vx: (Math.random() - 0.5) * 3,
       vy: (Math.random() - 0.5) * 3,
       r: Math.random() * 1.6 + 0.6,
-      // Individual traits so particles don't lock onto identical tracks
       speedMult: 0.8 + Math.random() * 0.45,
       phase: Math.random() * Math.PI * 2
     });
@@ -222,7 +220,6 @@ try {
 
   function step() {
     if (!paused) {
-      // Time speeds up slightly on bass hits so patterns morph with the beat
       t += FLOW_TIME_SPEED + (smoothBass * 0.012);
 
       for (const ex of explosions) ex.life -= EXPLOSION_DECAY;
@@ -234,24 +231,24 @@ try {
       for (let i = 0; i < PARTICLE_COUNT; i++) {
         const p = particles[i];
 
-        // 1. Multi-layered 3D Curl Flow (macro currents + fine turbulence)
+        // 1. Multi-layered 3D Curl Flow
         const curl1 = getCurlForce(p.x * BASE_NOISE_SCALE, p.y * BASE_NOISE_SCALE, t);
         const curl2 = getCurlForce(p.x * BASE_NOISE_SCALE * 2.5, p.y * BASE_NOISE_SCALE * 2.5, t * 1.5);
 
         p.vx += (curl1.x + curl2.x * 0.35) * currentFlowStrength * p.speedMult;
         p.vy += (curl1.y + curl2.y * 0.35) * currentFlowStrength * p.speedMult;
 
-        // 2. Subtle organic flutter (keeps murmuration alive & prevents line clumping)
+        // 2. Subtle organic flutter
         p.vx += Math.cos(t * 15 + p.phase) * 0.03;
         p.vy += Math.sin(t * 15 + p.phase) * 0.03;
 
-        // 3. Lightweight local separation (check 6 neighbors so they never stack into 1 line)
+        // 3. Lightweight local separation
         for (let k = 1; k <= 6; k++) {
           const other = particles[(i + k * 17) % PARTICLE_COUNT];
           const sdx = p.x - other.x;
           const sdy = p.y - other.y;
           const sdist2 = sdx * sdx + sdy * sdy;
-          if (sdist2 > 0.01 && sdist2 < 484) { // 22px separation radius
+          if (sdist2 > 0.01 && sdist2 < 484) {
             const sdist = Math.sqrt(sdist2);
             const push = (22 - sdist) / 22 * 0.06;
             p.vx += (sdx / sdist) * push;
@@ -302,7 +299,6 @@ try {
         p.x += p.vx;
         p.y += p.vy;
 
-        // Wrap edges smoothly
         if (p.x < 0) p.x += W;
         if (p.x > W) p.x -= W;
         if (p.y < 0) p.y += H;
@@ -313,6 +309,37 @@ try {
     // Trail fade
     ctx.fillStyle = 'rgba(10, 10, 18, 0.22)';
     ctx.fillRect(0, 0, W, H);
+
+    // ---------- NEW: Center Circular Audio Visualizer ----------
+    if (audioReady && audioData) {
+      const centerX = W / 2;
+      const centerY = H / 2;
+      
+      // The circle "breathes" with the bass
+      const baseRadius = 80 + (smoothBass * 40); 
+      const numBars = audioData.length; // 128 frequency bins
+
+      ctx.lineWidth = 3;
+      for (let i = 0; i < numBars; i++) {
+        const angle = (i / numBars) * Math.PI * 2 - Math.PI / 2; // Start at top
+        const value = audioData[i] / 255;
+        const barHeight = value * 120; 
+
+        const x1 = centerX + Math.cos(angle) * baseRadius;
+        const y1 = centerY + Math.sin(angle) * baseRadius;
+        const x2 = centerX + Math.cos(angle) * (baseRadius + barHeight);
+        const y2 = centerY + Math.sin(angle) * (baseRadius + barHeight);
+
+        // Cycle color based on the frequency bin and the high/mids
+        const hue = (i * 2.5 + t * 20 + smoothHigh * 100) % 360;
+        ctx.strokeStyle = `hsla(${hue}, 90%, 65%, 0.85)`;
+        
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+    }
 
     const audioSizeBoost = smoothBass * 3.2; 
     
@@ -325,16 +352,14 @@ try {
       ctx.fill();
     }
 
-    // Draw constellation links across the whole flock (sampled efficiently)
+    // Draw constellation links
     ctx.lineWidth = 0.6 + (smoothBass * 1.5);
     for (let i = 0; i < PARTICLE_COUNT; i += 2) {
       const a = particles[i];
-      // Check a sliding window of neighbors so links appear everywhere on screen
       for (let offset = 1; offset <= 18; offset++) {
         const b = particles[(i + offset) % PARTICLE_COUNT];
         const dx = a.x - b.x;
         const dy = a.y - b.y;
-        // Quick bounding box check before Math.sqrt
         if (Math.abs(dx) < LINK_DISTANCE && Math.abs(dy) < LINK_DISTANCE) {
           const dist = Math.sqrt(dx * dx + dy * dy);
           if (dist < LINK_DISTANCE) {
