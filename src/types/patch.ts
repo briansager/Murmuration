@@ -2,7 +2,7 @@ export type BehaviorMode = 'murmuration' | 'vortex' | 'boids' | 'grid' | 'wells'
 export type ScaleName = 'Pentatonic' | 'Lydian' | 'Minor' | 'Hirajoshi';
 export type TimbreName = 'Glass' | 'Warm' | 'Ethereal';
 export type PaletteName = 'Nebula' | 'Bioluminescent' | 'Solar' | 'Monochrome';
-export type AudioSourceMode = 'muted' | 'synth' | 'mic' | 'file';
+export type AudioSourceMode = 'muted' | 'synth' | 'system' | 'mic' | 'file';
 
 export interface PatchState {
   mode: BehaviorMode;

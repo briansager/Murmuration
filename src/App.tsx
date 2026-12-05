@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Eye, Sparkles, VolumeX } from 'lucide-react';
-import { AudioEngine } from './audio/AudioEngine';
+import { AudioEngine, isSystemAudioSupported } from './audio/AudioEngine';
 import { ControlDock } from './components/ControlDock';
 import { Simulation } from './engine/Simulation';
 import type { AudioSourceMode, PatchState } from './types/patch';
@@ -29,6 +29,7 @@ export default function App() {
   const [perfStats, setPerfStats] = useState({ fps: 60, particleCount: 800 });
 
   const [recordingSupported] = useState(() => isRecordingSupported());
+  const [systemAudioSupported] = useState(() => isSystemAudioSupported());
   const [isRecording, setIsRecording] = useState(false);
   const [recordingElapsed, setRecordingElapsed] = useState(0);
   const [recordingError, setRecordingError] = useState<string | null>(null);
@@ -38,7 +39,14 @@ export default function App() {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const audio = new AudioEngine();
+    const audio = new AudioEngine({
+      onModeChange: (nextMode) => {
+        setAudioMode(nextMode);
+        if (nextMode === 'muted') {
+          setLoadedFileName(null);
+        }
+      },
+    });
     audio.setSynthParams(patch.scale, patch.timbre);
     audioRef.current = audio;
 
@@ -300,6 +308,7 @@ export default function App() {
                 audioMode={audioMode}
                 audioError={audioError}
                 loadedFileName={loadedFileName}
+                systemAudioSupported={systemAudioSupported}
                 isRecording={isRecording}
                 recordingElapsed={recordingElapsed}
                 recordingSupported={recordingSupported}

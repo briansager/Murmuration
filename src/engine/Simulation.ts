@@ -37,6 +37,13 @@ interface GravityWell {
   spin: number; // +1 or -1 orbital direction
 }
 
+interface BeatWave {
+  radius: number;
+  maxRadius: number;
+  life: number; // 1 -> 0
+  strength: number;
+}
+
 interface PointerState {
   id: number | null;
   x: number;
@@ -67,7 +74,6 @@ const FLOW_TIME_SPEED = 0.0038;
 // Spatial hash & neighbor interactions
 const SPATIAL_CELL_SIZE = 65;
 const LINK_DISTANCE = 65;
-const LINK_DISTANCE_SQ = LINK_DISTANCE * LINK_DISTANCE;
 const MAX_LINKS_PER_PARTICLE = 4;
 const SEPARATION_RADIUS = 16;
 const SEPARATION_RADIUS_SQ = SEPARATION_RADIUS * SEPARATION_RADIUS;
@@ -180,6 +186,7 @@ export class Simulation {
   private phase = new Float32Array(DESKTOP_PARTICLES);
   private gridX = new Float32Array(DESKTOP_PARTICLES);
   private gridY = new Float32Array(DESKTOP_PARTICLES);
+  private bandRole = new Uint8Array(DESKTOP_PARTICLES); // 0=bass, 1=mids, 2=highs
 
   // Coarse 2D flow-field grid
   private flowCols = 0;
@@ -214,17 +221,22 @@ export class Simulation {
   private lastTime = 0;
   private smoothedFps = 60;
   private lastClusterCheckTime = 0;
+  private lastBeatWaveTime = 0;
 
   // Latest audio analysis snapshot (sampled once per frame in loop)
   private audioSnapshot: AudioAnalysisSnapshot = {
     active: false,
     bass: 0,
+    mids: 0,
     highs: 0,
-    bins: new Uint8Array(128),
+    energy: 0,
+    beat: 0,
+    bins: new Uint8Array(256),
   };
 
   private shockwaves: Shockwave[] = [];
   private wells: GravityWell[] = [];
+  private beatWaves: BeatWave[] = [];
   private pointer: PointerState = {
     id: null,
     x: 0,
@@ -414,6 +426,12 @@ export class Simulation {
     this.radius[i] = Math.random() * 1.5 + 0.7;
     this.speedMult[i] = 0.8 + Math.random() * 0.45;
     this.phase[i] = Math.random() * TWO_PI;
+    this.bandRole[i] = i % 3;
+  }
+
+  private isReactiveMusicMode(): boolean {
+    const m = this.config.audioMode;
+    return m === 'system' || m === 'mic' || m === 'file';
   }
 
   private clearCanvasSolid(): void {
@@ -794,10 +812,16 @@ export class Simulation {
   private updatePhysics(dt: number, now: number): void {
     const dtScale = dt * 60;
     const bass = this.audioSnapshot.bass;
+    const mids = this.audioSnapshot.mids;
+    const highs = this.audioSnapshot.highs;
+    const energy = this.audioSnapshot.energy;
+    const beat = this.audioSnapshot.beat;
     const turb = this.config.turbulence;
     const mode = this.config.mode;
+    const reactiveMusic = this.isReactiveMusicMode();
 
-    this.t += (FLOW_TIME_SPEED * (0.65 + turb * 0.35) + bass * 0.011) * dtScale;
+    this.t +=
+      (FLOW_TIME_SPEED * (0.65 + turb * 0.35) + bass * 0.011 + mids * 0.006) * dtScale;
 
     if (this.pointer.down && !this.pointer.repelling) {
       if (now - this.pointer.downTime >= HOLD_REPEL_MS) {
@@ -832,8 +856,49 @@ export class Simulation {
       }
     }
 
-    // Only compute curl flow field in modes that use it
-    if (mode !== 'grid') {
+    const W = this.width;
+    const H = this.height;
+    const centerX = W * 0.5;
+    const centerY = H * 0.5;
+    const minDim = Math.min(W, H);
+
+    // Hard exclusion zone for System / Mic / File reactive visualizer
+    const keepOutRadius = reactiveMusic ? this.getVisualizerKeepOutRadius(bass) : 0;
+    const steerRadius = keepOutRadius + 44;
+    const steerRadiusSq = steerRadius * steerRadius;
+    const keepOutRadiusSq = keepOutRadius * keepOutRadius;
+
+    // Emit & advance beat-triggered radial waves from center ring in reactive music mode
+    if (reactiveMusic) {
+      if (beat > 0.65 && now - this.lastBeatWaveTime > 170) {
+        this.lastBeatWaveTime = now;
+        if (this.beatWaves.length >= 4) {
+          this.beatWaves.shift();
+        }
+        this.beatWaves.push({
+          radius: keepOutRadius,
+          maxRadius: Math.hypot(W, H) * 0.56,
+          life: 1,
+          strength: beat,
+        });
+      }
+
+      const waveSpeed = 290 + energy * 190;
+      for (let i = this.beatWaves.length - 1; i >= 0; i--) {
+        const bw = this.beatWaves[i];
+        bw.radius += waveSpeed * dt;
+        const span = Math.max(1, bw.maxRadius - keepOutRadius);
+        bw.life = Math.max(0, 1 - (bw.radius - keepOutRadius) / span);
+        if (bw.life <= 0) {
+          this.beatWaves.splice(i, 1);
+        }
+      }
+    } else if (this.beatWaves.length > 0) {
+      this.beatWaves = [];
+    }
+
+    // Compute curl flow field in reactive music mode and all non-grid modes
+    if (reactiveMusic || mode !== 'grid') {
       this.computeFlowField();
     }
     this.buildSpatialHash();
@@ -847,6 +912,7 @@ export class Simulation {
     const phase = this.phase;
     const gridX = this.gridX;
     const gridY = this.gridY;
+    const bandRole = this.bandRole;
 
     const spatialCols = this.spatialCols;
     const spatialRows = this.spatialRows;
@@ -864,27 +930,24 @@ export class Simulation {
     const shockwaveCount = shockwaves.length;
     const wells = this.wells;
     const wellCount = wells.length;
+    const beatWaves = this.beatWaves;
+    const beatWaveCount = beatWaves.length;
 
-    const W = this.width;
-    const H = this.height;
-    const centerX = W * 0.5;
-    const centerY = H * 0.5;
-    const minDim = Math.min(W, H);
-
-    // Hard exclusion zone for Mic / File reactive visualizer
-    const reactiveCenter =
-      this.config.audioMode === 'mic' || this.config.audioMode === 'file';
-    const keepOutRadius = reactiveCenter ? this.getVisualizerKeepOutRadius(bass) : 0;
-    const steerRadius = keepOutRadius + 44;
-    const steerRadiusSq = steerRadius * steerRadius;
-    const keepOutRadiusSq = keepOutRadius * keepOutRadius;
-
-    const damping = Math.pow(mode === 'grid' ? 0.91 : mode === 'boids' ? 0.985 : 0.965, dtScale);
-    const maxBaseSpeed =
-      (mode === 'vortex' ? 4.4 : mode === 'boids' ? 3.8 : mode === 'wells' ? 4.6 : 3.2) *
-        (0.75 + turb * 0.25) +
-      bass * 3.8;
-    const flowScale = (FLOW_STRENGTH * turb + bass * 0.065) * dtScale;
+    const damping = Math.pow(
+      reactiveMusic
+        ? 0.962
+        : mode === 'grid'
+          ? 0.91
+          : mode === 'boids'
+            ? 0.985
+            : 0.965,
+      dtScale
+    );
+    const maxBaseSpeed = reactiveMusic
+      ? 3.4 + bass * 3.4 + mids * 1.8 + beat * 2.2
+      : (mode === 'vortex' ? 4.4 : mode === 'boids' ? 3.8 : mode === 'wells' ? 4.6 : 3.2) *
+          (0.75 + turb * 0.25);
+    const flowScale = (FLOW_STRENGTH * turb + bass * 0.055 + mids * 0.045) * dtScale;
     const flutterScale = 0.025 * turb * dtScale;
     const sepScale = SEPARATION_STRENGTH * dtScale;
     const flutterTime = this.t * 15;
@@ -900,8 +963,76 @@ export class Simulation {
       let nvy = vy[i];
       const sm = speedMult[i];
 
-      // ---------- Mode-specific core physics ----------
-      if (mode === 'murmuration') {
+      // ---------- Core Physics: Dedicated Music Choreography vs 5 Normal Modes ----------
+      if (reactiveMusic) {
+        const role = bandRole[i];
+        const dxC = x - centerX;
+        const dyC = y - centerY;
+        const distC = Math.hypot(dxC, dyC) || 1;
+        const rx = dxC / distC;
+        const ry = dyC / distC;
+        const ph = phase[i];
+        const normPh = ph / TWO_PI;
+
+        if (role === 0) {
+          // Bass particles: orbit near outer visualizer boundary & surge outward on beats
+          const targetR =
+            keepOutRadius + 20 + normPh * Math.min(78, minDim * 0.14) + beat * 42;
+          const radialErr = (targetR - distC) / Math.max(90, minDim * 0.24);
+          const orbitSwirl = (0.13 + bass * 0.22 + beat * 0.16) * dtScale * sm;
+          const radialForce = (radialErr * 0.14 + beat * 0.34) * dtScale;
+
+          nvx += -ry * orbitSwirl + rx * radialForce;
+          nvy += rx * orbitSwirl + ry * radialForce;
+        } else if (role === 1) {
+          // Mid particles: wider harmonic ribbons steered by curl flow + mids swirl
+          const targetR = keepOutRadius + minDim * 0.14 + normPh * minDim * 0.24;
+          const radialErr = (targetR - distC) / Math.max(140, minDim * 0.38);
+          const midSwirl = (0.07 + mids * 0.22) * dtScale * sm;
+          const [cfx, cfy] = this.sampleFlowField(x, y);
+
+          nvx +=
+            -ry * midSwirl +
+            rx * radialErr * (0.055 + mids * 0.05) * dtScale +
+            cfx * flowScale * (0.65 + mids * 0.7) * sm;
+          nvy +=
+            rx * midSwirl +
+            ry * radialErr * (0.055 + mids * 0.05) * dtScale +
+            cfy * flowScale * (0.65 + mids * 0.7) * sm;
+        } else {
+          // High particles: outer field drift with delicate shimmer jitter on highs
+          const minOuterR = keepOutRadius + minDim * 0.26;
+          const [cfx, cfy] = this.sampleFlowField(x, y);
+          const shimmer = (0.03 + highs * 0.26) * dtScale;
+          const jitterAngle = flutterTime * 2.2 + ph;
+
+          nvx +=
+            cfx * flowScale * (0.55 + highs * 0.5) * sm +
+            Math.cos(jitterAngle) * shimmer;
+          nvy +=
+            cfy * flowScale * (0.55 + highs * 0.5) * sm +
+            Math.sin(jitterAngle) * shimmer;
+
+          if (distC < minOuterR) {
+            const pushOut = ((minOuterR - distC) / minOuterR) * 0.1 * dtScale;
+            nvx += rx * pushOut - ry * 0.05 * dtScale;
+            nvy += ry * pushOut + rx * 0.05 * dtScale;
+          }
+        }
+
+        // Physical push from expanding beat-triggered radial waves
+        for (let b = 0; b < beatWaveCount; b++) {
+          const bw = beatWaves[b];
+          const bandDelta = Math.abs(distC - bw.radius);
+          if (bandDelta < 46) {
+            const waveFalloff = (46 - bandDelta) / 46;
+            const roleWeight = role === 0 ? 1.3 : role === 1 ? 0.9 : 0.65;
+            const wavePush = waveFalloff * bw.life * bw.strength * 0.75 * roleWeight * dtScale;
+            nvx += rx * wavePush;
+            nvy += ry * wavePush;
+          }
+        }
+      } else if (mode === 'murmuration') {
         const [cfx, cfy] = this.sampleFlowField(x, y);
         nvx += cfx * flowScale * sm;
         nvy += cfy * flowScale * sm;
@@ -1052,8 +1183,8 @@ export class Simulation {
         }
       }
 
-      // Soft separation for murmuration, vortex, and wells
-      if (mode === 'murmuration' || mode === 'vortex' || mode === 'wells') {
+      // Soft separation for reactive music, murmuration, vortex, and wells
+      if (reactiveMusic || mode === 'murmuration' || mode === 'vortex' || mode === 'wells') {
         let cx = (x * invSpatialCell) | 0;
         let cy = (y * invSpatialCell) | 0;
         if (cx < 0) cx = 0;
@@ -1098,7 +1229,7 @@ export class Simulation {
         if (dist2 < POINTER_RADIUS_SQ) {
           const d = Math.sqrt(dist2) || 1;
           const falloff = (POINTER_RADIUS - d) / POINTER_RADIUS;
-          if (mode === 'grid') {
+          if (!reactiveMusic && mode === 'grid') {
             const rippleSign = this.pointer.repelling ? -1.8 : -0.75;
             nvx += (dx / d) * falloff * rippleSign * POINTER_REPEL * dtScale;
             nvy += (dy / d) * falloff * rippleSign * POINTER_REPEL * dtScale;
@@ -1110,7 +1241,7 @@ export class Simulation {
       }
 
       // Smooth anticipation steering just outside the visualizer exclusion zone
-      if (reactiveCenter) {
+      if (reactiveMusic) {
         const cdx = x - centerX;
         const cdy = y - centerY;
         const cdist2 = cdx * cdx + cdy * cdy;
@@ -1160,7 +1291,7 @@ export class Simulation {
       let nx = x + nvx * dtScale;
       let ny = y + nvy * dtScale;
 
-      if (mode === 'grid') {
+      if (!reactiveMusic && mode === 'grid') {
         if (nx < 0) { nx = 0; nvx *= -0.4; }
         else if (nx >= W) { nx = W - 0.01; nvx *= -0.4; }
         if (ny < 0) { ny = 0; nvy *= -0.4; }
@@ -1172,8 +1303,8 @@ export class Simulation {
         else if (ny >= H) ny -= H;
       }
 
-      // Hard radial exclusion zone (Mic / File modes): clamp to boundary & redirect tangentially
-      if (reactiveCenter) {
+      // Hard radial exclusion zone (System / Mic / File): clamp to boundary & redirect tangentially
+      if (reactiveMusic) {
         const hdx = nx - centerX;
         const hdy = ny - centerY;
         const hd2 = hdx * hdx + hdy * hdy;
@@ -1231,11 +1362,12 @@ export class Simulation {
     const W = this.width;
     const H = this.height;
     const bass = this.audioSnapshot.bass;
+    const mids = this.audioSnapshot.mids;
     const highs = this.audioSnapshot.highs;
+    const beat = this.audioSnapshot.beat;
     const mode = this.config.mode;
-    const reactiveCenter =
-      this.config.audioMode === 'mic' || this.config.audioMode === 'file';
-    const keepOutRadius = reactiveCenter ? this.getVisualizerKeepOutRadius(bass) : 0;
+    const reactiveMusic = this.isReactiveMusicMode();
+    const keepOutRadius = reactiveMusic ? this.getVisualizerKeepOutRadius(bass) : 0;
 
     // 1. Frame-rate-normalized motion trail fade mapped from trailLength (0.1..0.95)
     const baseFade = 0.05 + (1 - this.config.trailLength) * 0.48;
@@ -1243,10 +1375,15 @@ export class Simulation {
     ctx.fillStyle = `rgba(10, 10, 18, ${fadeAlpha.toFixed(3)})`;
     ctx.fillRect(0, 0, W, H);
 
-    // 2. Collect & batch constellation links using spatial hash (skip in boids so directional streaks shine)
-    if (mode !== 'boids') {
+    // 2. Collect & batch constellation links using spatial hash (scaled by mids + highs in music mode)
+    const showLinks = reactiveMusic || mode !== 'boids';
+    if (showLinks) {
       this.linkBucketSizes.fill(0);
       this.linkCounts.fill(0, 0, this.count);
+
+      const dynamicLinkDist = reactiveMusic
+        ? LINK_DISTANCE + Math.min(20, (mids + highs) * 18)
+        : LINK_DISTANCE;
 
       const cols = this.spatialCols;
       const rows = this.spatialRows;
@@ -1265,7 +1402,15 @@ export class Simulation {
               const ax = px[i];
               const ay = py[i];
 
-              this.collectLinksFromList(i, ax, ay, particleNext[i], reactiveCenter, keepOutRadius);
+              this.collectLinksFromList(
+                i,
+                ax,
+                ay,
+                particleNext[i],
+                reactiveMusic,
+                keepOutRadius,
+                dynamicLinkDist
+              );
 
               if (cx + 1 < cols && linkCounts[i] < MAX_LINKS_PER_PARTICLE) {
                 this.collectLinksFromList(
@@ -1273,8 +1418,9 @@ export class Simulation {
                   ax,
                   ay,
                   cellHead[rowOff + cx + 1],
-                  reactiveCenter,
-                  keepOutRadius
+                  reactiveMusic,
+                  keepOutRadius,
+                  dynamicLinkDist
                 );
               }
               if (cy + 1 < rows) {
@@ -1285,8 +1431,9 @@ export class Simulation {
                     ax,
                     ay,
                     cellHead[nextRow + cx - 1],
-                    reactiveCenter,
-                    keepOutRadius
+                    reactiveMusic,
+                    keepOutRadius,
+                    dynamicLinkDist
                   );
                 }
                 if (linkCounts[i] < MAX_LINKS_PER_PARTICLE) {
@@ -1295,8 +1442,9 @@ export class Simulation {
                     ax,
                     ay,
                     cellHead[nextRow + cx],
-                    reactiveCenter,
-                    keepOutRadius
+                    reactiveMusic,
+                    keepOutRadius,
+                    dynamicLinkDist
                   );
                 }
                 if (cx + 1 < cols && linkCounts[i] < MAX_LINKS_PER_PARTICLE) {
@@ -1305,8 +1453,9 @@ export class Simulation {
                     ax,
                     ay,
                     cellHead[nextRow + cx + 1],
-                    reactiveCenter,
-                    keepOutRadius
+                    reactiveMusic,
+                    keepOutRadius,
+                    dynamicLinkDist
                   );
                 }
               }
@@ -1316,7 +1465,10 @@ export class Simulation {
         }
       }
 
-      ctx.lineWidth = 0.65 + bass * 0.9;
+      const reactiveBrightness = reactiveMusic ? 1 + (mids + highs) * 0.85 : 1;
+      ctx.lineWidth = 0.65 + bass * 0.8 + (mids + highs) * 0.45;
+      const prevAlpha = ctx.globalAlpha;
+      ctx.globalAlpha = Math.min(1, 0.72 * reactiveBrightness);
       for (let b = 0; b < LINK_BUCKETS; b++) {
         const len = this.linkBucketSizes[b];
         if (len === 0) continue;
@@ -1329,19 +1481,22 @@ export class Simulation {
         }
         ctx.stroke();
       }
+      ctx.globalAlpha = prevAlpha;
     }
 
     // 3. Bucket particles by hue and batch draw (at most 32 fill calls total)
     this.hueBucketSizes.fill(0);
-    const timeHueOffset = this.t * 40 + highs * 95;
+    const timeHueOffset = this.t * 40 + highs * 95 + mids * 35;
     const hueScale = HUE_BUCKETS / 360;
     const px = this.px;
     const py = this.py;
     const vx = this.vx;
     const vy = this.vy;
+    const bandRole = this.bandRole;
 
     for (let i = 0; i < this.count; i++) {
-      const hue = (px[i] * 0.12 + py[i] * 0.12 + timeHueOffset) % 360;
+      const roleHueShift = reactiveMusic ? bandRole[i] * 36 : 0;
+      const hue = (px[i] * 0.12 + py[i] * 0.12 + timeHueOffset + roleHueShift) % 360;
       const bucket = ((hue < 0 ? hue + 360 : hue) * hueScale) | 0;
       const safeBucket = bucket >= HUE_BUCKETS ? HUE_BUCKETS - 1 : bucket;
       const idx = this.hueBucketSizes[safeBucket]++;
@@ -1349,10 +1504,8 @@ export class Simulation {
     }
 
     const radius = this.radius;
-    const audioSizeBoost = bass * 2.1;
 
-    if (mode === 'boids') {
-      // Batched directional velocity streaks for Boids mode
+    if (!reactiveMusic && mode === 'boids') {
       ctx.lineCap = 'round';
       ctx.lineWidth = 1.5 + bass * 1.1;
       for (let b = 0; b < HUE_BUCKETS; b++) {
@@ -1382,11 +1535,33 @@ export class Simulation {
         const idx = indices[k];
         const x = px[idx];
         const y = py[idx];
-        const r = radius[idx] + audioSizeBoost;
+        let boost = bass * 1.6;
+        if (reactiveMusic) {
+          const role = bandRole[idx];
+          if (role === 0) boost = bass * 2.2 + beat * 1.8;
+          else if (role === 1) boost = mids * 1.9;
+          else boost = highs * 2.1;
+        }
+        const r = radius[idx] + boost;
         ctx.moveTo(x + r, y);
         ctx.arc(x, y, r, 0, TWO_PI);
       }
       ctx.fill();
+    }
+
+    // 4. Expanding beat-triggered radial waves from center visualizer
+    if (this.beatWaves.length > 0) {
+      const [sr, sg, sb] = this.shockwaveRgb;
+      const cx = W * 0.5;
+      const cy = H * 0.5;
+      for (let b = 0; b < this.beatWaves.length; b++) {
+        const bw = this.beatWaves[b];
+        ctx.beginPath();
+        ctx.arc(cx, cy, bw.radius, 0, TWO_PI);
+        ctx.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, ${(bw.life * bw.strength * 0.32).toFixed(3)})`;
+        ctx.lineWidth = 1.4 + bw.strength * 1.2;
+        ctx.stroke();
+      }
     }
 
     // 4. Glowing gravity wells (Wells mode)
@@ -1520,7 +1695,8 @@ export class Simulation {
     ay: number,
     startNode: number,
     reactiveCenter: boolean,
-    keepOutRadius: number
+    keepOutRadius: number,
+    linkDist: number
   ): void {
     const px = this.px;
     const py = this.py;
@@ -1528,6 +1704,7 @@ export class Simulation {
     const linkCounts = this.linkCounts;
     const centerX = this.width * 0.5;
     const centerY = this.height * 0.5;
+    const linkDistSq = linkDist * linkDist;
     const keepOutCheckSq = reactiveCenter
       ? (keepOutRadius - 4) * (keepOutRadius - 4)
       : 0;
@@ -1540,7 +1717,7 @@ export class Simulation {
         const dx = ax - bx;
         const dy = ay - by;
         const distSq = dx * dx + dy * dy;
-        if (distSq < LINK_DISTANCE_SQ && distSq > 1) {
+        if (distSq < linkDistSq && distSq > 1) {
           if (reactiveCenter) {
             const mx = (ax + bx) * 0.5 - centerX;
             const my = (ay + by) * 0.5 - centerY;
@@ -1549,7 +1726,7 @@ export class Simulation {
               continue;
             }
           }
-          const t = 1 - Math.sqrt(distSq) / LINK_DISTANCE;
+          const t = 1 - Math.sqrt(distSq) / linkDist;
           const bucket = Math.min(LINK_BUCKETS - 1, (t * LINK_BUCKETS) | 0);
           const pos = this.linkBucketSizes[bucket];
           if (pos + 4 <= MAX_LINKS_PER_BUCKET * 4) {

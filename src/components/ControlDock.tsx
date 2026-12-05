@@ -8,6 +8,7 @@ import {
   FileAudio,
   Layers,
   Mic,
+  MonitorSpeaker,
   Share2,
   SlidersHorizontal,
   Sparkles,
@@ -35,6 +36,7 @@ interface ControlDockProps {
   audioMode: AudioSourceMode;
   audioError: string | null;
   loadedFileName: string | null;
+  systemAudioSupported: boolean;
   isRecording: boolean;
   recordingElapsed: number;
   recordingSupported: boolean;
@@ -50,6 +52,7 @@ export function ControlDock({
   audioMode,
   audioError,
   loadedFileName,
+  systemAudioSupported,
   isRecording,
   recordingElapsed,
   recordingSupported,
@@ -124,9 +127,11 @@ export function ControlDock({
       ? 'Muted'
       : audioMode === 'synth'
         ? 'Synth'
-        : audioMode === 'mic'
-          ? 'Mic'
-          : 'File';
+        : audioMode === 'system'
+          ? 'System'
+          : audioMode === 'mic'
+            ? 'Mic'
+            : 'File';
 
   return (
     <aside
@@ -219,34 +224,48 @@ export function ControlDock({
                   </span>
                 )}
               </div>
-              <div className="grid grid-cols-4 gap-1 rounded-lg bg-white/[0.04] p-1">
+              <div className="grid grid-cols-5 gap-1 rounded-lg bg-white/[0.04] p-1">
                 {(
                   [
-                    { id: 'muted', label: 'Mute', Icon: VolumeX },
-                    { id: 'synth', label: 'Synth', Icon: Sparkles },
-                    { id: 'mic', label: 'Mic', Icon: Mic },
-                    { id: 'file', label: 'File', Icon: FileAudio },
+                    { id: 'muted', label: 'Mute', Icon: VolumeX, disabled: false, title: 'Mute audio' },
+                    { id: 'synth', label: 'Synth', Icon: Sparkles, disabled: false, title: 'Built-in ambient synth' },
+                    {
+                      id: 'system',
+                      label: 'Tab',
+                      Icon: MonitorSpeaker,
+                      disabled: !systemAudioSupported,
+                      title: systemAudioSupported
+                        ? 'Capture Tab or System Audio'
+                        : 'Tab/System audio capture requires a desktop browser (Chrome/Edge)',
+                    },
+                    { id: 'mic', label: 'Mic', Icon: Mic, disabled: false, title: 'Microphone input' },
+                    { id: 'file', label: 'File', Icon: FileAudio, disabled: false, title: 'Local audio file' },
                   ] as const
-                ).map(({ id, label, Icon }) => {
+                ).map(({ id, label, Icon, disabled, title }) => {
                   const active = audioMode === id;
                   return (
                     <button
                       key={id}
                       type="button"
+                      disabled={disabled}
+                      title={title}
                       onClick={() => {
+                        if (disabled) return;
                         if (id === 'file') {
                           fileInputRef.current?.click();
                         } else {
                           onSelectAudioMode(id);
                         }
                       }}
-                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] transition-colors ${
-                        active
-                          ? 'bg-white/15 text-white shadow-sm'
-                          : 'text-white/55 hover:bg-white/[0.06] hover:text-white/85'
+                      className={`flex flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1.5 text-[10px] transition-colors ${
+                        disabled
+                          ? 'cursor-not-allowed text-white/25'
+                          : active
+                            ? 'cursor-pointer bg-white/15 text-white shadow-sm'
+                            : 'cursor-pointer text-white/55 hover:bg-white/[0.06] hover:text-white/85'
                       }`}
                     >
-                      <Icon className="h-3 w-3 shrink-0" />
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
                       <span>{label}</span>
                     </button>
                   );
