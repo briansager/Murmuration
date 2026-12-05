@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Eye, Sparkles, VolumeX } from 'lucide-react';
-import { AudioEngine, isSystemAudioSupported } from './audio/AudioEngine';
+import { AudioEngine, isSystemAudioSupported, type PlaybackState } from './audio/AudioEngine';
 import { ControlDock } from './components/ControlDock';
+import { VisualizerHub } from './components/VisualizerHub';
 import { Simulation } from './engine/Simulation';
 import type { AudioSourceMode, PatchState } from './types/patch';
 import { decodePatchFromHash } from './utils/patchUrl';
@@ -33,6 +34,12 @@ export default function App() {
   const [isRecording, setIsRecording] = useState(false);
   const [recordingElapsed, setRecordingElapsed] = useState(0);
   const [recordingError, setRecordingError] = useState<string | null>(null);
+  const [playbackState, setPlaybackState] = useState<PlaybackState>({
+    title: '',
+    isPlaying: false,
+    currentTime: 0,
+    duration: 0,
+  });
 
   // Mount Simulation, AudioEngine, and CanvasRecorder once with clean teardown
   useEffect(() => {
@@ -181,6 +188,33 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [showPerfHud, zenMode]);
 
+  // Poll playback state at 250ms ONLY while in 'file' mode
+  useEffect(() => {
+    if (audioMode !== 'file') {
+      setPlaybackState({ title: '', isPlaying: false, currentTime: 0, duration: 0 });
+      return;
+    }
+    const syncPlayback = () => {
+      const next = audioRef.current?.getPlaybackState();
+      if (next) setPlaybackState(next);
+    };
+    syncPlayback();
+    const id = window.setInterval(syncPlayback, 250);
+    return () => window.clearInterval(id);
+  }, [audioMode, loadedFileName]);
+
+  const handleToggleFilePlay = useCallback(() => {
+    audioRef.current?.toggleFilePlayback();
+    const next = audioRef.current?.getPlaybackState();
+    if (next) setPlaybackState(next);
+  }, []);
+
+  const handleSeekFileBy = useCallback((seconds: number) => {
+    audioRef.current?.seekFileBy(seconds);
+    const next = audioRef.current?.getPlaybackState();
+    if (next) setPlaybackState(next);
+  }, []);
+
   const handlePatchChange = useCallback((partial: Partial<PatchState>) => {
     setPatch((prev) => ({ ...prev, ...partial }));
   }, []);
@@ -257,6 +291,15 @@ export default function App() {
       <canvas
         ref={canvasRef}
         className="block h-full w-full cursor-crosshair touch-none"
+      />
+
+      {/* Centered Now Playing & Playback Hub inside the radial visualizer ring */}
+      <VisualizerHub
+        audioMode={audioMode}
+        playbackState={playbackState}
+        isZenMode={zenMode}
+        onTogglePlay={handleToggleFilePlay}
+        onSeekBy={handleSeekFileBy}
       />
 
       {/* HUD Chrome (fades out completely in Zen Mode) */}

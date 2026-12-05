@@ -10,6 +10,13 @@ export interface AudioAnalysisSnapshot {
   bins: Uint8Array;
 }
 
+export interface PlaybackState {
+  title: string;
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+}
+
 interface ActiveVoice {
   endTime: number;
   stopEarly: (now: number) => void;
@@ -61,6 +68,7 @@ export class AudioEngine {
   private fileSource: MediaElementAudioSourceNode | null = null;
   private fileObjectUrl: string | null = null;
   private fileName: string | null = null;
+  private trackTitle = '';
 
   // State & lifecycle callback
   private mode: AudioSourceMode = 'muted';
@@ -92,6 +100,42 @@ export class AudioEngine {
 
   public getFileName(): string | null {
     return this.fileName;
+  }
+
+  public toggleFilePlayback(): void {
+    if (this.mode !== 'file' || !this.fileElement) return;
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    if (this.fileElement.paused) {
+      void this.fileElement.play().catch(() => {});
+    } else {
+      this.fileElement.pause();
+    }
+  }
+
+  public seekFileBy(seconds: number): void {
+    if (this.mode !== 'file' || !this.fileElement) return;
+    const duration = this.fileElement.duration;
+    const nextTime = this.fileElement.currentTime + seconds;
+    if (Number.isFinite(duration) && duration > 0) {
+      this.fileElement.currentTime = Math.min(duration, Math.max(0, nextTime));
+    } else {
+      this.fileElement.currentTime = Math.max(0, nextTime);
+    }
+  }
+
+  public getPlaybackState(): PlaybackState {
+    if (this.mode !== 'file' || !this.fileElement) {
+      return { title: '', isPlaying: false, currentTime: 0, duration: 0 };
+    }
+    const { currentTime, duration, paused, ended } = this.fileElement;
+    return {
+      title: this.trackTitle,
+      isPlaying: !paused && !ended,
+      currentTime: Number.isFinite(currentTime) ? currentTime : 0,
+      duration: Number.isFinite(duration) ? duration : 0,
+    };
   }
 
   public setSynthParams(scale: ScaleName, timbre: TimbreName): void {
@@ -339,6 +383,7 @@ export class AudioEngine {
         this.fileSource = fileSource;
         this.fileObjectUrl = objectUrl;
         this.fileName = file.name;
+        this.trackTitle = file.name.replace(/\.[^/.]+$/, '').trim() || file.name;
         this.mode = 'file';
         this.resetAnalysisState();
         this.rampMasterGain(0.85);
@@ -431,6 +476,7 @@ export class AudioEngine {
     }
 
     this.fileName = null;
+    this.trackTitle = '';
   }
 
   private stopAllVoices(): void {
