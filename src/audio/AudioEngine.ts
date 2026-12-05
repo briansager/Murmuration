@@ -1,0 +1,558 @@
+import type { AudioSourceMode, ScaleName, TimbreName } from '../types/patch';
+
+export interface AudioAnalysisSnapshot {
+  active: boolean;
+  bass: number;
+  highs: number;
+  bins: Uint8Array;
+}
+
+interface ActiveVoice {
+  endTime: number;
+  stopEarly: (now: number) => void;
+}
+
+const SCALE_INTERVALS: Record<ScaleName, readonly number[]> = {
+  Pentatonic: [0, 2, 4, 7, 9],
+  Lydian: [0, 2, 4, 6, 7, 9, 11],
+  Minor: [0, 2, 3, 5, 7, 8, 10],
+  Hirajoshi: [0, 2, 3, 7, 8],
+};
+
+const MAX_VOICES = 9;
+const GESTURE_COOLDOWN_MS = 115;
+const CLUSTER_COOLDOWN_MS = 450;
+const BASE_MIDI_NOTE = 48; // C3
+
+function midiToFreq(midi: number): number {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+function clamp01(v: number): number {
+  return Math.min(1, Math.max(0, v));
+}
+
+export class AudioEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private synthBus: GainNode | null = null;
+  private analyser: AnalyserNode | null = null;
+
+  // External reactive sources
+  private micStream: MediaStream | null = null;
+  private micSource: MediaStreamAudioSourceNode | null = null;
+  private fileElement: HTMLAudioElement | null = null;
+  private fileSource: MediaElementAudioSourceNode | null = null;
+  private fileObjectUrl: string | null = null;
+  private fileName: string | null = null;
+
+  // State
+  private mode: AudioSourceMode = 'muted';
+  private scale: ScaleName = 'Pentatonic';
+  private timbre: TimbreName = 'Glass';
+
+  // Voice limiting & trigger throttling
+  private activeVoices: ActiveVoice[] = [];
+  private lastGestureTime = 0;
+  private lastClusterTime = 0;
+
+  // Analyzer buffers (sampled inside Simulation's single rAF loop)
+  private freqBins = new Uint8Array(128);
+  private smoothBass = 0;
+  private smoothHighs = 0;
+
+  public getMode(): AudioSourceMode {
+    return this.mode;
+  }
+
+  public getFileName(): string | null {
+    return this.fileName;
+  }
+
+  public setSynthParams(scale: ScaleName, timbre: TimbreName): void {
+    this.scale = scale;
+    this.timbre = timbre;
+  }
+
+  private ensureContext(): AudioContext {
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      this.ctx = ctx;
+
+      // Master compressor prevents clipping across polyphonic voices
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.setValueAtTime(-16, ctx.currentTime);
+      compressor.knee.setValueAtTime(18, ctx.currentTime);
+      compressor.ratio.setValueAtTime(6, ctx.currentTime);
+      compressor.attack.setValueAtTime(0.005, ctx.currentTime);
+      compressor.release.setValueAtTime(0.18, ctx.currentTime);
+
+      const masterGain = ctx.createGain();
+      masterGain.gain.setValueAtTime(0.85, ctx.currentTime);
+
+      // Synth signal chain: synthBus -> masterFilter -> dry + feedback delay -> compressor -> masterGain -> destination
+      const synthBus = ctx.createGain();
+      synthBus.gain.setValueAtTime(0.9, ctx.currentTime);
+
+      const masterFilter = ctx.createBiquadFilter();
+      masterFilter.type = 'lowpass';
+      masterFilter.frequency.setValueAtTime(4200, ctx.currentTime);
+      masterFilter.Q.setValueAtTime(0.7, ctx.currentTime);
+
+      const delayNode = ctx.createDelay(1.0);
+      delayNode.delayTime.setValueAtTime(0.34, ctx.currentTime);
+
+      const delayFeedback = ctx.createGain();
+      delayFeedback.gain.setValueAtTime(0.32, ctx.currentTime);
+
+      const delayWet = ctx.createGain();
+      delayWet.gain.setValueAtTime(0.26, ctx.currentTime);
+
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.78;
+      this.freqBins = new Uint8Array(analyser.frequencyBinCount);
+
+      synthBus.connect(masterFilter);
+      masterFilter.connect(compressor);
+      masterFilter.connect(delayNode);
+      delayNode.connect(delayFeedback);
+      delayFeedback.connect(delayNode);
+      delayNode.connect(delayWet);
+      delayWet.connect(compressor);
+
+      compressor.connect(masterGain);
+      masterGain.connect(ctx.destination);
+
+      this.compressor = compressor;
+      this.masterGain = masterGain;
+      this.synthBus = synthBus;
+      this.analyser = analyser;
+    }
+
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+
+    return this.ctx;
+  }
+
+  public async setMode(nextMode: AudioSourceMode, file?: File): Promise<{ ok: boolean; error?: string }> {
+    if (nextMode === 'muted') {
+      this.teardownExternalSources();
+      this.stopAllVoices();
+      this.mode = 'muted';
+      if (this.ctx && this.masterGain) {
+        const now = this.ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setTargetAtTime(0.0001, now, 0.04);
+      }
+      return { ok: true };
+    }
+
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+
+    if (nextMode === 'synth') {
+      this.teardownExternalSources();
+      this.mode = 'synth';
+      this.rampMasterGain(0.85);
+      return { ok: true };
+    }
+
+    if (nextMode === 'mic') {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        return { ok: false, error: 'Microphone capture is not supported in this browser.' };
+      }
+      this.teardownExternalSources();
+      this.stopAllVoices();
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          },
+          video: false,
+        });
+
+        const micSource = ctx.createMediaStreamSource(stream);
+        // Route Mic ONLY to analyser (never to destination) to prevent feedback loops
+        micSource.connect(this.analyser!);
+
+        stream.getAudioTracks().forEach((track) => {
+          track.addEventListener('ended', () => {
+            if (this.mode === 'mic') {
+              void this.setMode('muted');
+            }
+          });
+        });
+
+        this.micStream = stream;
+        this.micSource = micSource;
+        this.mode = 'mic';
+        this.rampMasterGain(0.0001);
+        return { ok: true };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Microphone permission denied.';
+        this.mode = 'muted';
+        return { ok: false, error: message };
+      }
+    }
+
+    if (nextMode === 'file') {
+      if (!file) {
+        return { ok: false, error: 'Select an audio file to enable File reactive mode.' };
+      }
+      this.teardownExternalSources();
+      this.stopAllVoices();
+
+      try {
+        const objectUrl = URL.createObjectURL(file);
+        const audioEl = new Audio();
+        audioEl.src = objectUrl;
+        audioEl.loop = true;
+        audioEl.crossOrigin = 'anonymous';
+
+        const fileSource = ctx.createMediaElementSource(audioEl);
+        fileSource.connect(this.analyser!);
+        this.analyser!.connect(this.compressor!);
+
+        this.fileElement = audioEl;
+        this.fileSource = fileSource;
+        this.fileObjectUrl = objectUrl;
+        this.fileName = file.name;
+        this.mode = 'file';
+        this.rampMasterGain(0.85);
+
+        await audioEl.play();
+        return { ok: true };
+      } catch (err) {
+        this.teardownExternalSources();
+        const message = err instanceof Error ? err.message : 'Could not play selected audio file.';
+        this.mode = 'muted';
+        return { ok: false, error: message };
+      }
+    }
+
+    return { ok: false, error: 'Unsupported audio mode.' };
+  }
+
+  private rampMasterGain(target: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    this.masterGain.gain.cancelScheduledValues(now);
+    this.masterGain.gain.setTargetAtTime(target, now, 0.04);
+  }
+
+  private teardownExternalSources(): void {
+    if (this.micSource) {
+      try {
+        this.micSource.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+      this.micSource = null;
+    }
+
+    if (this.micStream) {
+      this.micStream.getTracks().forEach((track) => track.stop());
+      this.micStream = null;
+    }
+
+    if (this.fileElement) {
+      this.fileElement.pause();
+      this.fileElement.removeAttribute('src');
+      this.fileElement.load();
+      this.fileElement = null;
+    }
+
+    if (this.fileSource) {
+      try {
+        this.fileSource.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes
+      }
+      this.fileSource = null;
+    }
+
+    if (this.analyser && this.compressor) {
+      try {
+        this.analyser.disconnect(this.compressor);
+      } catch {
+        // Not connected in mic/synth mode
+      }
+    }
+
+    if (this.fileObjectUrl) {
+      URL.revokeObjectURL(this.fileObjectUrl);
+      this.fileObjectUrl = null;
+    }
+
+    this.fileName = null;
+  }
+
+  private stopAllVoices(): void {
+    if (!this.ctx) {
+      this.activeVoices = [];
+      return;
+    }
+    const now = this.ctx.currentTime;
+    for (const voice of this.activeVoices) {
+      voice.stopEarly(now);
+    }
+    this.activeVoices = [];
+  }
+
+  public destroy(): void {
+    this.teardownExternalSources();
+    this.stopAllVoices();
+    if (this.ctx) {
+      const ctx = this.ctx;
+      this.ctx = null;
+      this.masterGain = null;
+      this.compressor = null;
+      this.synthBus = null;
+      this.analyser = null;
+      void ctx.close().catch(() => {});
+    }
+    this.mode = 'muted';
+  }
+
+  // ---------- Musical Note Mapping & Polyphonic Voice Synthesis ----------
+
+  private getScaleFreq(normPos: number, octaveSpan = 2, octaveOffset = 0): number {
+    const intervals = SCALE_INTERVALS[this.scale];
+    const totalSteps = intervals.length * octaveSpan;
+    const step = Math.min(totalSteps - 1, Math.max(0, Math.floor(clamp01(normPos) * totalSteps)));
+    const octave = Math.floor(step / intervals.length) + octaveOffset;
+    const degree = step % intervals.length;
+    const midi = BASE_MIDI_NOTE + octave * 12 + intervals[degree];
+    return midiToFreq(midi);
+  }
+
+  private playVoice(
+    freq: number,
+    options: {
+      velocity: number;
+      attack: number;
+      decay: number;
+      release: number;
+      brightness: number;
+      startOffset?: number;
+    }
+  ): void {
+    if (this.mode !== 'synth' || !this.ctx || !this.synthBus) return;
+    if (this.ctx.state !== 'running') return;
+
+    const ctx = this.ctx;
+    const startTime = ctx.currentTime + (options.startOffset ?? 0);
+
+    // Prune completed voices & enforce voice cap (MAX_VOICES)
+    this.activeVoices = this.activeVoices.filter((v) => v.endTime > ctx.currentTime);
+    while (this.activeVoices.length >= MAX_VOICES) {
+      const oldest = this.activeVoices.shift();
+      oldest?.stopEarly(ctx.currentTime);
+    }
+
+    const voiceGain = ctx.createGain();
+    const voiceFilter = ctx.createBiquadFilter();
+    voiceFilter.type = 'lowpass';
+
+    const oscNodes: OscillatorNode[] = [];
+    const peakGain = Math.min(0.24, Math.max(0.02, options.velocity * 0.2));
+
+    let attack = options.attack;
+    let release = options.release;
+    let cutoff = 1200 + clamp01(options.brightness) * 2800;
+
+    if (this.timbre === 'Glass') {
+      const osc1 = ctx.createOscillator();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(freq, startTime);
+
+      const osc2 = ctx.createOscillator();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(freq * 2, startTime);
+
+      const harmGain = ctx.createGain();
+      harmGain.gain.setValueAtTime(0.18, startTime);
+
+      osc1.connect(voiceFilter);
+      osc2.connect(harmGain);
+      harmGain.connect(voiceFilter);
+      oscNodes.push(osc1, osc2);
+      cutoff = 2000 + clamp01(options.brightness) * 3200;
+    } else if (this.timbre === 'Warm') {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, startTime);
+      osc.connect(voiceFilter);
+      oscNodes.push(osc);
+      cutoff = 750 + clamp01(options.brightness) * 1400;
+      attack = Math.max(attack, 0.045);
+    } else {
+      // Ethereal: detuned dual-sine pad
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      osc1.type = 'sine';
+      osc2.type = 'sine';
+      osc1.frequency.setValueAtTime(freq, startTime);
+      osc2.frequency.setValueAtTime(freq, startTime);
+      osc1.detune.setValueAtTime(-7, startTime);
+      osc2.detune.setValueAtTime(7, startTime);
+
+      const padMix = ctx.createGain();
+      padMix.gain.setValueAtTime(0.55, startTime);
+      osc1.connect(padMix);
+      osc2.connect(padMix);
+      padMix.connect(voiceFilter);
+      oscNodes.push(osc1, osc2);
+
+      attack = Math.max(attack, 0.16);
+      release = Math.max(release, 1.35);
+      cutoff = 1100 + clamp01(options.brightness) * 2000;
+    }
+
+    voiceFilter.frequency.setValueAtTime(cutoff, startTime);
+    voiceFilter.Q.setValueAtTime(0.8, startTime);
+    voiceFilter.connect(voiceGain);
+    voiceGain.connect(this.synthBus);
+
+    // Soft ADSR envelope
+    const sustainLevel = peakGain * 0.45;
+    const endTime = startTime + attack + options.decay + release + 0.05;
+
+    voiceGain.gain.setValueAtTime(0.0001, startTime);
+    voiceGain.gain.linearRampToValueAtTime(peakGain, startTime + attack);
+    voiceGain.gain.exponentialRampToValueAtTime(
+      Math.max(0.0001, sustainLevel),
+      startTime + attack + options.decay
+    );
+    voiceGain.gain.exponentialRampToValueAtTime(0.0001, endTime);
+
+    for (const osc of oscNodes) {
+      osc.start(startTime);
+      osc.stop(endTime + 0.02);
+    }
+
+    let stopped = false;
+    const stopEarly = (now: number): void => {
+      if (stopped) return;
+      stopped = true;
+      try {
+        voiceGain.gain.cancelScheduledValues(now);
+        voiceGain.gain.setTargetAtTime(0.0001, now, 0.025);
+        for (const osc of oscNodes) {
+          osc.stop(now + 0.09);
+        }
+      } catch {
+        // Oscillator may already have stopped
+      }
+    };
+
+    this.activeVoices.push({ endTime, stopEarly });
+  }
+
+  public triggerShockwave(normX: number, normY: number): void {
+    if (this.mode !== 'synth') return;
+    const x = clamp01(normX);
+    const brightness = 1 - clamp01(normY);
+
+    // 3-note arpeggiated chord swell
+    const chordOffsets = [0, 0.16, 0.32];
+    for (let i = 0; i < chordOffsets.length; i++) {
+      const freq = this.getScaleFreq(Math.min(0.99, x * 0.72 + chordOffsets[i]), 2, 0);
+      this.playVoice(freq, {
+        velocity: 0.78 - i * 0.12,
+        attack: 0.03 + i * 0.02,
+        decay: 0.28,
+        release: 1.15,
+        brightness,
+        startOffset: i * 0.048,
+      });
+    }
+  }
+
+  public triggerGesture(normX: number, normY: number, isRepelling: boolean): void {
+    if (this.mode !== 'synth') return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastGestureTime < GESTURE_COOLDOWN_MS) return;
+    this.lastGestureTime = nowMs;
+
+    const brightness = (1 - clamp01(normY)) * (isRepelling ? 1.0 : 0.7);
+    const freq = this.getScaleFreq(normX, 2, isRepelling ? 1 : 0);
+
+    this.playVoice(freq, {
+      velocity: isRepelling ? 0.42 : 0.28,
+      attack: 0.015,
+      decay: 0.14,
+      release: 0.55,
+      brightness,
+    });
+  }
+
+  public triggerClusterNote(normX: number, normY: number, energy: number): void {
+    if (this.mode !== 'synth') return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastClusterTime < CLUSTER_COOLDOWN_MS) return;
+    this.lastClusterTime = nowMs;
+
+    const freq = this.getScaleFreq(normX, 3, 0);
+    this.playVoice(freq, {
+      velocity: 0.18 + clamp01(energy) * 0.24,
+      attack: 0.09,
+      decay: 0.24,
+      release: 0.95,
+      brightness: (1 - clamp01(normY)) * 0.75,
+    });
+  }
+
+  // ---------- Reactive Audio Sampling (called inside Simulation's rAF) ----------
+
+  public sampleAnalysis(): AudioAnalysisSnapshot {
+    const reactive = (this.mode === 'mic' || this.mode === 'file') && this.analyser !== null;
+    if (!reactive || !this.analyser) {
+      // Smoothly decay back to zero when inactive
+      this.smoothBass *= 0.88;
+      this.smoothHighs *= 0.88;
+      if (this.smoothBass < 0.001) this.smoothBass = 0;
+      if (this.smoothHighs < 0.001) this.smoothHighs = 0;
+      return {
+        active: false,
+        bass: this.smoothBass,
+        highs: this.smoothHighs,
+        bins: this.freqBins,
+      };
+    }
+
+    this.analyser.getByteFrequencyData(this.freqBins);
+
+    let bassSum = 0;
+    for (let i = 1; i < 10; i++) {
+      bassSum += this.freqBins[i];
+    }
+    const rawBass = bassSum / (9 * 255);
+    this.smoothBass += (rawBass - this.smoothBass) * 0.22;
+
+    let highSum = 0;
+    for (let i = 20; i < 60; i++) {
+      highSum += this.freqBins[i];
+    }
+    const rawHighs = highSum / (40 * 255);
+    this.smoothHighs += (rawHighs - this.smoothHighs) * 0.2;
+
+    return {
+      active: true,
+      bass: this.smoothBass,
+      highs: this.smoothHighs,
+      bins: this.freqBins,
+    };
+  }
+}

@@ -1,5 +1,24 @@
+import type { AudioAnalysisSnapshot } from '../audio/AudioEngine';
+import {
+  DEFAULT_PATCH,
+  PALETTE_SPECS,
+  type AudioSourceMode,
+  type PaletteName,
+} from '../types/patch';
+
+export interface SimulationConfig {
+  turbulence: number;
+  trailLength: number;
+  palette: PaletteName;
+  audioMode: AudioSourceMode;
+}
+
 export interface SimulationCallbacks {
   onPauseChange?: (paused: boolean) => void;
+  onShockwave?: (normX: number, normY: number) => void;
+  onGesture?: (normX: number, normY: number, isRepelling: boolean) => void;
+  onClusterEnergy?: (normX: number, normY: number, energy: number) => void;
+  sampleAudio?: () => AudioAnalysisSnapshot;
 }
 
 interface Shockwave {
@@ -13,6 +32,8 @@ interface PointerState {
   id: number | null;
   x: number;
   y: number;
+  lastMoveX: number;
+  lastMoveY: number;
   active: boolean;
   down: boolean;
   repelling: boolean;
@@ -113,6 +134,14 @@ export class Simulation {
   private width = 0;
   private height = 0;
 
+  // Live config (updated without resetting particles)
+  private config: SimulationConfig = {
+    turbulence: DEFAULT_PATCH.turbulence,
+    trailLength: DEFAULT_PATCH.trailLength,
+    palette: DEFAULT_PATCH.palette,
+    audioMode: 'muted',
+  };
+
   // Structure-of-Arrays particle buffers for cache locality & zero GC churn
   private count = 0;
   private px = new Float32Array(DESKTOP_PARTICLES);
@@ -142,12 +171,8 @@ export class Simulation {
   private hueBuckets: Int32Array[] = [];
   private hueBucketSizes = new Int32Array(HUE_BUCKETS);
 
-  private linkStyles: string[] = [
-    'rgba(150, 205, 255, 0.06)',
-    'rgba(150, 205, 255, 0.13)',
-    'rgba(150, 205, 255, 0.21)',
-    'rgba(150, 205, 255, 0.30)',
-  ];
+  private linkStyles: string[] = [];
+  private shockwaveRgb: [number, number, number] = [195, 225, 255];
   private linkBuckets: Float32Array[] = [];
   private linkBucketSizes = new Int32Array(LINK_BUCKETS);
 
@@ -158,12 +183,23 @@ export class Simulation {
   private paused = false;
   private rafId: number | null = null;
   private lastTime = 0;
+  private lastClusterCheckTime = 0;
+
+  // Latest audio analysis snapshot (sampled once per frame in loop)
+  private audioSnapshot: AudioAnalysisSnapshot = {
+    active: false,
+    bass: 0,
+    highs: 0,
+    bins: new Uint8Array(128),
+  };
 
   private shockwaves: Shockwave[] = [];
   private pointer: PointerState = {
     id: null,
     x: 0,
     y: 0,
+    lastMoveX: 0,
+    lastMoveY: 0,
     active: false,
     down: false,
     repelling: false,
@@ -174,7 +210,11 @@ export class Simulation {
     pointerType: 'mouse',
   };
 
-  constructor(canvas: HTMLCanvasElement, callbacks: SimulationCallbacks = {}) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    callbacks: SimulationCallbacks = {},
+    initialConfig?: Partial<SimulationConfig>
+  ) {
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) {
       throw new Error('Could not acquire 2D rendering context');
@@ -183,20 +223,55 @@ export class Simulation {
     this.ctx = ctx;
     this.callbacks = callbacks;
 
-    for (let b = 0; b < HUE_BUCKETS; b++) {
-      const hue = Math.round((b / HUE_BUCKETS) * 360);
-      this.hueStyles.push(`hsl(${hue}, 86%, 64%)`);
-      this.hueBuckets.push(new Int32Array(DESKTOP_PARTICLES));
+    if (initialConfig) {
+      this.config = { ...this.config, ...initialConfig };
     }
 
+    for (let b = 0; b < HUE_BUCKETS; b++) {
+      this.hueBuckets.push(new Int32Array(DESKTOP_PARTICLES));
+    }
     for (let b = 0; b < LINK_BUCKETS; b++) {
       this.linkBuckets.push(new Float32Array(MAX_LINKS_PER_BUCKET * 4));
     }
 
+    this.rebuildPaletteStyles(this.config.palette);
     this.handleResize();
     this.initParticles(this.getTargetCount());
     this.clearCanvasSolid();
     this.bindEvents();
+  }
+
+  public updateConfig(partial: Partial<SimulationConfig>): void {
+    const paletteChanged = partial.palette !== undefined && partial.palette !== this.config.palette;
+    this.config = { ...this.config, ...partial };
+    if (paletteChanged) {
+      this.rebuildPaletteStyles(this.config.palette);
+    }
+  }
+
+  private rebuildPaletteStyles(paletteName: PaletteName): void {
+    const spec = PALETTE_SPECS[paletteName];
+    this.hueStyles = [];
+    for (let b = 0; b < HUE_BUCKETS; b++) {
+      const frac = b / (HUE_BUCKETS - 1);
+      // Mirror gradient smoothly across the bucket range so wrapping has no hard seam
+      const wave = Math.sin(frac * Math.PI);
+      const hue = (spec.hueStart + wave * spec.hueSpan) % 360;
+      const lightness =
+        paletteName === 'Monochrome'
+          ? Math.round(52 + wave * 36)
+          : spec.lightness;
+      this.hueStyles.push(`hsl(${Math.round(hue)}, ${spec.saturation}%, ${lightness}%)`);
+    }
+
+    const [lr, lg, lb] = spec.linkRgb;
+    this.linkStyles = [
+      `rgba(${lr}, ${lg}, ${lb}, 0.06)`,
+      `rgba(${lr}, ${lg}, ${lb}, 0.13)`,
+      `rgba(${lr}, ${lg}, ${lb}, 0.21)`,
+      `rgba(${lr}, ${lg}, ${lb}, 0.30)`,
+    ];
+    this.shockwaveRgb = spec.shockwaveRgb;
   }
 
   public start(): void {
@@ -233,13 +308,11 @@ export class Simulation {
     for (let i = 0; i < this.count; i++) {
       const angle = Math.random() * TWO_PI;
       const burst = 2.5 + Math.random() * 5.5;
-      // Blend current positions gently outward with fresh random velocity
       const dx = this.px[i] - cx;
       const dy = this.py[i] - cy;
       const dist = Math.hypot(dx, dy) || 1;
       this.vx[i] = Math.cos(angle) * burst + (dx / dist) * 1.6;
       this.vy[i] = Math.sin(angle) * burst + (dy / dist) * 1.6;
-      // Relocate a subset smoothly across the viewport to break up tight clusters
       if (Math.random() < 0.45) {
         this.px[i] = Math.random() * this.width;
         this.py[i] = Math.random() * this.height;
@@ -247,7 +320,6 @@ export class Simulation {
     }
 
     if (this.paused) {
-      // Keep paused state crisp by rendering one updated frame on explicit scatter
       this.buildSpatialHash();
       this.render(1);
     }
@@ -296,7 +368,6 @@ export class Simulation {
     this.canvas.style.height = `${newHeight}px`;
     this.ctx.setTransform(newDpr, 0, 0, newDpr, 0, 0);
 
-    // Allocate coarse flow-field grid (+2 border for central differences & bilinear sampling)
     this.flowCols = Math.ceil(newWidth / FLOW_CELL_SIZE) + 3;
     this.flowRows = Math.ceil(newHeight / FLOW_CELL_SIZE) + 3;
     const flowSize = this.flowCols * this.flowRows;
@@ -306,7 +377,6 @@ export class Simulation {
       this.flowY = new Float32Array(flowSize);
     }
 
-    // Allocate spatial hash grid
     this.spatialCols = Math.max(1, Math.ceil(newWidth / SPATIAL_CELL_SIZE));
     this.spatialRows = Math.max(1, Math.ceil(newHeight / SPATIAL_CELL_SIZE));
     const spatialSize = this.spatialCols * this.spatialRows;
@@ -314,7 +384,6 @@ export class Simulation {
       this.cellHead = new Int32Array(spatialSize);
     }
 
-    // Rescale existing particle positions proportionally & adjust count for viewport breakpoint
     if (this.count > 0) {
       const sx = newWidth / prevWidth;
       const sy = newHeight / prevHeight;
@@ -342,6 +411,8 @@ export class Simulation {
     this.pointer.id = e.pointerId;
     this.pointer.x = e.clientX;
     this.pointer.y = e.clientY;
+    this.pointer.lastMoveX = e.clientX;
+    this.pointer.lastMoveY = e.clientY;
     this.pointer.active = true;
     this.pointer.down = true;
     this.pointer.repelling = false;
@@ -361,10 +432,26 @@ export class Simulation {
   private handlePointerMove = (e: PointerEvent): void => {
     if (this.pointer.id !== null && this.pointer.id !== e.pointerId) return;
 
+    const moveDx = e.clientX - this.pointer.lastMoveX;
+    const moveDy = e.clientY - this.pointer.lastMoveY;
+    const moveDistSq = moveDx * moveDx + moveDy * moveDy;
+
     this.pointer.x = e.clientX;
     this.pointer.y = e.clientY;
     this.pointer.active = true;
     this.pointer.pointerType = e.pointerType;
+
+    if (moveDistSq > 196) {
+      this.pointer.lastMoveX = e.clientX;
+      this.pointer.lastMoveY = e.clientY;
+      if (this.config.audioMode === 'synth' && !this.paused) {
+        this.callbacks.onGesture?.(
+          e.clientX / this.width,
+          e.clientY / this.height,
+          this.pointer.repelling
+        );
+      }
+    }
 
     if (this.pointer.down && !this.pointer.movedTooFar) {
       const dx = e.clientX - this.pointer.downX;
@@ -383,8 +470,6 @@ export class Simulation {
     const dy = e.clientY - this.pointer.downY;
     const distSq = dx * dx + dy * dy;
 
-    // Quick tap/click (< 200ms and < 10px movement) spawns a shockwave;
-    // releasing a hold-to-repel gesture never triggers a shockwave.
     if (
       !this.pointer.repelling &&
       !this.pointer.movedTooFar &&
@@ -397,6 +482,10 @@ export class Simulation {
         life: 1,
         radius: 0,
       });
+
+      if (this.config.audioMode === 'synth') {
+        this.callbacks.onShockwave?.(e.clientX / this.width, e.clientY / this.height);
+      }
     }
 
     this.releasePointer(e.pointerId, e.pointerType);
@@ -431,7 +520,12 @@ export class Simulation {
   }
 
   private handleKeyDown = (e: KeyboardEvent): void => {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLTextAreaElement ||
+      e.target instanceof HTMLSelectElement ||
+      e.target instanceof HTMLButtonElement
+    ) {
       return;
     }
     if (e.code === 'Space') {
@@ -469,14 +563,14 @@ export class Simulation {
     const fx = this.flowX;
     const fy = this.flowY;
 
-    const s1 = BASE_NOISE_SCALE;
-    const s2 = BASE_NOISE_SCALE * 2.5;
+    const turb = this.config.turbulence;
+    const s1 = BASE_NOISE_SCALE * (0.75 + turb * 0.25);
+    const s2 = s1 * 2.5;
     const t1 = this.t;
     const t2 = this.t * 1.5;
     const ox = this.seedOffsetX;
     const oy = this.seedOffsetY;
 
-    // 1. Evaluate 2-octave scalar potential once per coarse grid vertex
     for (let gy = 0; gy < rows; gy++) {
       const wy = (gy - 1) * FLOW_CELL_SIZE;
       const rowOffset = gy * cols;
@@ -484,12 +578,11 @@ export class Simulation {
         const wx = (gx - 1) * FLOW_CELL_SIZE;
         const n1 = noise3D(wx * s1 + ox, wy * s1 + oy, t1);
         const n2 = noise3D(wx * s2 + ox * 1.7, wy * s2 + oy * 1.7, t2);
-        pot[rowOffset + gx] = n1 + n2 * 0.35;
+        pot[rowOffset + gx] = n1 + n2 * (0.3 + turb * 0.12);
       }
     }
 
-    // 2. Compute discrete curl via central differences across grid cells
-    const invTwoEps = 1 / (2 * FLOW_CELL_SIZE * BASE_NOISE_SCALE);
+    const invTwoEps = 1 / (2 * FLOW_CELL_SIZE * s1);
     for (let gy = 1; gy < rows - 1; gy++) {
       const rowOffset = gy * cols;
       const upOffset = (gy - 1) * cols;
@@ -531,13 +624,25 @@ export class Simulation {
 
   private updatePhysics(dt: number, now: number): void {
     const dtScale = dt * 60;
-    this.t += FLOW_TIME_SPEED * dtScale;
+    const bass = this.audioSnapshot.bass;
+    const turb = this.config.turbulence;
+
+    this.t += (FLOW_TIME_SPEED * (0.65 + turb * 0.35) + bass * 0.011) * dtScale;
 
     // Transition pointer hold (> 200ms) into continuous repel field
     if (this.pointer.down && !this.pointer.repelling) {
       if (now - this.pointer.downTime >= HOLD_REPEL_MS) {
         this.pointer.repelling = true;
       }
+    }
+
+    // Periodic gentle synth trigger while holding repel
+    if (this.pointer.repelling && this.config.audioMode === 'synth') {
+      this.callbacks.onGesture?.(
+        this.pointer.x / this.width,
+        this.pointer.y / this.height,
+        true
+      );
     }
 
     // Update decaying shockwaves
@@ -583,13 +688,17 @@ export class Simulation {
     const shockwaveCount = shockwaves.length;
 
     const damping = Math.pow(0.965, dtScale);
-    const maxBaseSpeed = 3.4;
-    const flowScale = FLOW_STRENGTH * dtScale;
-    const flutterScale = 0.028 * dtScale;
+    const maxBaseSpeed = 3.2 * (0.75 + turb * 0.25) + bass * 3.8;
+    const flowScale = (FLOW_STRENGTH * turb + bass * 0.065) * dtScale;
+    const flutterScale = 0.025 * turb * dtScale;
     const sepScale = SEPARATION_STRENGTH * dtScale;
     const flutterTime = this.t * 15;
     const W = this.width;
     const H = this.height;
+
+    let peakSpeedSq = 0;
+    let peakX = 0;
+    let peakY = 0;
 
     for (let i = 0; i < count; i++) {
       const x = px[i];
@@ -713,6 +822,12 @@ export class Simulation {
         nvy *= invSpd;
       }
 
+      if (spd2 > peakSpeedSq) {
+        peakSpeedSq = spd2;
+        peakX = x;
+        peakY = y;
+      }
+
       let nx = x + nvx * dtScale;
       let ny = y + nvy * dtScale;
 
@@ -726,19 +841,38 @@ export class Simulation {
       vx[i] = nvx;
       vy[i] = nvy;
     }
+
+    // Rate-limited generative ambient cluster note in Synth mode
+    if (
+      this.config.audioMode === 'synth' &&
+      now - this.lastClusterCheckTime > 480 &&
+      peakSpeedSq > 6.5
+    ) {
+      this.lastClusterCheckTime = now;
+      const energy = Math.min(1, (Math.sqrt(peakSpeedSq) - 2.5) / 2.5);
+      this.callbacks.onClusterEnergy?.(peakX / W, peakY / H, energy);
+    }
   }
 
   private render(dtScale: number): void {
     const ctx = this.ctx;
     const W = this.width;
     const H = this.height;
+    const bass = this.audioSnapshot.bass;
+    const highs = this.audioSnapshot.highs;
 
-    // 1. Frame-rate-normalized motion trail fade
-    const fadeAlpha = 1 - Math.pow(1 - 0.25, dtScale);
+    // 1. Frame-rate-normalized motion trail fade mapped from trailLength (0.1..0.95)
+    const baseFade = 0.05 + (1 - this.config.trailLength) * 0.48;
+    const fadeAlpha = 1 - Math.pow(1 - baseFade, dtScale);
     ctx.fillStyle = `rgba(10, 10, 18, ${fadeAlpha.toFixed(3)})`;
     ctx.fillRect(0, 0, W, H);
 
-    // 2. Collect & batch constellation links using spatial hash (forward neighbors only)
+    // 2. Subtle center radial spectrum ring when Mic or Audio File is active
+    if (this.audioSnapshot.active) {
+      this.renderRadialSpectrum(ctx, W * 0.5, H * 0.5, bass, highs, this.audioSnapshot.bins);
+    }
+
+    // 3. Collect & batch constellation links using spatial hash (forward neighbors only)
     this.linkBucketSizes.fill(0);
     this.linkCounts.fill(0, 0, this.count);
 
@@ -759,10 +893,8 @@ export class Simulation {
             const ax = px[i];
             const ay = py[i];
 
-            // Same cell (only subsequent nodes in linked list -> no duplicates)
             this.collectLinksFromList(i, ax, ay, particleNext[i]);
 
-            // 4 forward neighbor cells: (cx+1, cy), (cx-1, cy+1), (cx, cy+1), (cx+1, cy+1)
             if (cx + 1 < cols && linkCounts[i] < MAX_LINKS_PER_PARTICLE) {
               this.collectLinksFromList(i, ax, ay, cellHead[rowOff + cx + 1]);
             }
@@ -784,8 +916,7 @@ export class Simulation {
       }
     }
 
-    // Draw batched constellation links (at most 4 stroke calls total)
-    ctx.lineWidth = 0.7;
+    ctx.lineWidth = 0.65 + bass * 0.9;
     for (let b = 0; b < LINK_BUCKETS; b++) {
       const len = this.linkBucketSizes[b];
       if (len === 0) continue;
@@ -799,9 +930,9 @@ export class Simulation {
       ctx.stroke();
     }
 
-    // 3. Bucket particles by hue and batch draw (at most 32 fill calls total)
+    // 4. Bucket particles by hue and batch draw (at most 32 fill calls total)
     this.hueBucketSizes.fill(0);
-    const timeHueOffset = this.t * 40;
+    const timeHueOffset = this.t * 40 + highs * 95;
     const hueScale = HUE_BUCKETS / 360;
 
     for (let i = 0; i < this.count; i++) {
@@ -813,6 +944,7 @@ export class Simulation {
     }
 
     const radius = this.radius;
+    const audioSizeBoost = bass * 2.1;
     for (let b = 0; b < HUE_BUCKETS; b++) {
       const size = this.hueBucketSizes[b];
       if (size === 0) continue;
@@ -823,14 +955,14 @@ export class Simulation {
         const idx = indices[k];
         const x = px[idx];
         const y = py[idx];
-        const r = radius[idx];
+        const r = radius[idx] + audioSizeBoost;
         ctx.moveTo(x + r, y);
         ctx.arc(x, y, r, 0, TWO_PI);
       }
       ctx.fill();
     }
 
-    // 4. Subtle visual halo when actively holding to repel
+    // 5. Subtle visual halo when actively holding to repel
     if (this.pointer.active && this.pointer.repelling) {
       ctx.beginPath();
       ctx.arc(this.pointer.x, this.pointer.y, 26, 0, TWO_PI);
@@ -839,15 +971,53 @@ export class Simulation {
       ctx.stroke();
     }
 
-    // 5. Decaying radial shockwaves
+    // 6. Decaying radial shockwaves
+    const [sr, sg, sb] = this.shockwaveRgb;
     for (let s = 0; s < this.shockwaves.length; s++) {
       const sw = this.shockwaves[s];
       ctx.beginPath();
       ctx.arc(sw.x, sw.y, sw.radius, 0, TWO_PI);
-      ctx.strokeStyle = `rgba(195, 225, 255, ${(sw.life * 0.65).toFixed(3)})`;
+      ctx.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, ${(sw.life * 0.65).toFixed(3)})`;
       ctx.lineWidth = 1.75;
       ctx.stroke();
     }
+  }
+
+  private renderRadialSpectrum(
+    ctx: CanvasRenderingContext2D,
+    centerX: number,
+    centerY: number,
+    bass: number,
+    highs: number,
+    bins: Uint8Array
+  ): void {
+    const minDim = Math.min(this.width, this.height);
+    const baseRadius = Math.max(54, Math.min(115, minDim * 0.14)) + bass * 26;
+    const maxBarLen = Math.max(48, Math.min(125, minDim * 0.16));
+    const numBars = Math.min(bins.length, 96);
+    const [lr, lg, lb] = PALETTE_SPECS[this.config.palette].linkRgb;
+
+    // Soft inner breathing ring
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, baseRadius - 8, 0, TWO_PI);
+    ctx.strokeStyle = `rgba(${lr}, ${lg}, ${lb}, ${(0.08 + bass * 0.22).toFixed(3)})`;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Batched radial spectrum bars
+    ctx.beginPath();
+    for (let i = 0; i < numBars; i++) {
+      const angle = (i / numBars) * TWO_PI - Math.PI * 0.5;
+      const val = bins[i] / 255;
+      const barH = 3 + val * maxBarLen;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      ctx.moveTo(centerX + cosA * baseRadius, centerY + sinA * baseRadius);
+      ctx.lineTo(centerX + cosA * (baseRadius + barH), centerY + sinA * (baseRadius + barH));
+    }
+    ctx.strokeStyle = `rgba(${lr}, ${lg}, ${lb}, ${(0.28 + highs * 0.32).toFixed(3)})`;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
   }
 
   private collectLinksFromList(i: number, ax: number, ay: number, startNode: number): void {
@@ -887,8 +1057,10 @@ export class Simulation {
     this.lastTime = now;
 
     if (!this.paused) {
-      // Clamp dt <= 0.05s so tab-switching or frame hitches never destabilize physics
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+      if (this.callbacks.sampleAudio) {
+        this.audioSnapshot = this.callbacks.sampleAudio();
+      }
       this.updatePhysics(dt, now);
       this.render(dt * 60);
     }

@@ -1,0 +1,366 @@
+import { useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  Check,
+  ChevronDown,
+  FileAudio,
+  Mic,
+  Share2,
+  SlidersHorizontal,
+  Sparkles,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import {
+  PALETTES,
+  PALETTE_SPECS,
+  SCALES,
+  TIMBRES,
+  type AudioSourceMode,
+  type PatchState,
+} from '../types/patch';
+import { buildShareUrl, encodePatchToHash } from '../utils/patchUrl';
+
+interface ControlDockProps {
+  patch: PatchState;
+  audioMode: AudioSourceMode;
+  audioError: string | null;
+  loadedFileName: string | null;
+  onPatchChange: (next: Partial<PatchState>) => void;
+  onSelectAudioMode: (mode: AudioSourceMode, file?: File) => void;
+}
+
+export function ControlDock({
+  patch,
+  audioMode,
+  audioError,
+  loadedFileName,
+  onPatchChange,
+  onSelectAudioMode,
+}: ControlDockProps) {
+  const [expanded, setExpanded] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const stopCanvasEvent = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+  };
+
+  const handleQuickAudioToggle = () => {
+    if (audioMode === 'muted') {
+      onSelectAudioMode('synth');
+    } else {
+      onSelectAudioMode('muted');
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      onSelectAudioMode('file', file);
+    }
+    // Reset value so re-selecting the same file still fires onChange
+    e.target.value = '';
+  };
+
+  const handleCopyShareLink = async () => {
+    const shareUrl = buildShareUrl(patch);
+    const hash = encodePatchToHash(patch);
+    try {
+      window.history.replaceState(null, '', hash);
+    } catch {
+      // Ignore history errors in restricted contexts
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = shareUrl;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+
+    setCopied(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
+  };
+
+  const audioBadgeLabel =
+    audioMode === 'muted'
+      ? 'Muted'
+      : audioMode === 'synth'
+        ? 'Synth'
+        : audioMode === 'mic'
+          ? 'Mic'
+          : 'File';
+
+  return (
+    <aside
+      onPointerDown={stopCanvasEvent}
+      onPointerMove={stopCanvasEvent}
+      onPointerUp={stopCanvasEvent}
+      onClick={stopCanvasEvent}
+      className="fixed right-4 bottom-4 z-20 flex flex-col items-end gap-2 font-mono text-white/90"
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="audio/*"
+        onChange={handleFileChange}
+        className="hidden"
+      />
+
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            key="dock-panel"
+            initial={{ opacity: 0, y: 12, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 10, scale: 0.96 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="w-[292px] max-w-[calc(100vw-2rem)] rounded-2xl border border-white/10 bg-[#0f0f1a]/80 p-4 shadow-2xl backdrop-blur-md"
+          >
+            {/* Audio Source */}
+            <div className="mb-3.5">
+              <div className="mb-1.5 flex items-center justify-between text-[10px] tracking-[0.18em] text-white/45 uppercase">
+                <span>Audio Source</span>
+                {audioMode === 'file' && loadedFileName && (
+                  <span className="max-w-[130px] truncate text-[10px] tracking-normal text-sky-300/80 normal-case">
+                    {loadedFileName}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-4 gap-1 rounded-lg bg-white/[0.04] p-1">
+                {(
+                  [
+                    { id: 'muted', label: 'Mute', Icon: VolumeX },
+                    { id: 'synth', label: 'Synth', Icon: Sparkles },
+                    { id: 'mic', label: 'Mic', Icon: Mic },
+                    { id: 'file', label: 'File', Icon: FileAudio },
+                  ] as const
+                ).map(({ id, label, Icon }) => {
+                  const active = audioMode === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        if (id === 'file') {
+                          fileInputRef.current?.click();
+                        } else {
+                          onSelectAudioMode(id);
+                        }
+                      }}
+                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 py-1.5 text-[11px] transition-colors ${
+                        active
+                          ? 'bg-white/15 text-white shadow-sm'
+                          : 'text-white/55 hover:bg-white/[0.06] hover:text-white/85'
+                      }`}
+                    >
+                      <Icon className="h-3 w-3 shrink-0" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {audioError && (
+                <p className="mt-1.5 text-[10px] leading-snug text-rose-300/90">
+                  {audioError}
+                </p>
+              )}
+            </div>
+
+            {/* Scale */}
+            <div className="mb-3.5">
+              <div className="mb-1.5 text-[10px] tracking-[0.18em] text-white/45 uppercase">
+                Scale
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {SCALES.map((scale) => {
+                  const active = patch.scale === scale;
+                  return (
+                    <button
+                      key={scale}
+                      type="button"
+                      onClick={() => onPatchChange({ scale })}
+                      className={`cursor-pointer rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                        active
+                          ? 'border-sky-300/40 bg-sky-400/15 text-sky-100'
+                          : 'border-white/5 bg-white/[0.03] text-white/60 hover:border-white/15 hover:text-white/85'
+                      }`}
+                    >
+                      {scale}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Timbre */}
+            <div className="mb-3.5">
+              <div className="mb-1.5 text-[10px] tracking-[0.18em] text-white/45 uppercase">
+                Timbre
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {TIMBRES.map((timbre) => {
+                  const active = patch.timbre === timbre;
+                  return (
+                    <button
+                      key={timbre}
+                      type="button"
+                      onClick={() => onPatchChange({ timbre })}
+                      className={`cursor-pointer rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                        active
+                          ? 'border-sky-300/40 bg-sky-400/15 text-sky-100'
+                          : 'border-white/5 bg-white/[0.03] text-white/60 hover:border-white/15 hover:text-white/85'
+                      }`}
+                    >
+                      {timbre}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Palette Swatches */}
+            <div className="mb-3.5">
+              <div className="mb-1.5 flex items-center justify-between text-[10px] tracking-[0.18em] text-white/45 uppercase">
+                <span>Palette</span>
+                <span className="tracking-normal text-white/65 normal-case">
+                  {patch.palette}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {PALETTES.map((paletteName) => {
+                  const spec = PALETTE_SPECS[paletteName];
+                  const active = patch.palette === paletteName;
+                  return (
+                    <button
+                      key={paletteName}
+                      type="button"
+                      title={paletteName}
+                      aria-label={`Palette ${paletteName}`}
+                      onClick={() => onPatchChange({ palette: paletteName })}
+                      className={`h-7 cursor-pointer rounded-lg border transition-all ${
+                        active
+                          ? 'scale-[1.03] border-white/80 ring-2 ring-white/30'
+                          : 'border-white/15 opacity-75 hover:opacity-100'
+                      }`}
+                      style={{ background: spec.swatch }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Sliders */}
+            <div className="mb-4 space-y-3">
+              <div>
+                <div className="mb-1 flex items-center justify-between text-[10px] tracking-[0.18em] text-white/45 uppercase">
+                  <span>Turbulence</span>
+                  <span className="text-white/75">{patch.turbulence.toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={2.0}
+                  step={0.05}
+                  value={patch.turbulence}
+                  onChange={(e) =>
+                    onPatchChange({ turbulence: parseFloat(e.target.value) })
+                  }
+                  className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/15 accent-sky-300"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between text-[10px] tracking-[0.18em] text-white/45 uppercase">
+                  <span>Trail Length</span>
+                  <span className="text-white/75">
+                    {Math.round(patch.trailLength * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={0.95}
+                  step={0.01}
+                  value={patch.trailLength}
+                  onChange={(e) =>
+                    onPatchChange({ trailLength: parseFloat(e.target.value) })
+                  }
+                  className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/15 accent-sky-300"
+                />
+              </div>
+            </div>
+
+            {/* Share Patch Link */}
+            <button
+              type="button"
+              onClick={handleCopyShareLink}
+              className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-[11px] font-medium text-white/85 transition-colors hover:bg-white/[0.12] hover:text-white"
+            >
+              {copied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-300" />
+                  <span className="text-emerald-200">Copied!</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>Copy Share Link</span>
+                </>
+              )}
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Collapsed / Anchor Pill */}
+      <div className="flex items-center gap-1 rounded-full border border-white/10 bg-[#0f0f1a]/75 p-1 shadow-xl backdrop-blur-md">
+        <button
+          type="button"
+          onClick={handleQuickAudioToggle}
+          title={audioMode === 'muted' ? 'Unmute Synth' : 'Mute Audio'}
+          className={`flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] transition-colors ${
+            audioMode === 'muted'
+              ? 'text-white/65 hover:bg-white/10 hover:text-white'
+              : 'bg-sky-400/15 text-sky-200 hover:bg-sky-400/25'
+          }`}
+        >
+          {audioMode === 'muted' ? (
+            <VolumeX className="h-3.5 w-3.5" />
+          ) : (
+            <Volume2 className="h-3.5 w-3.5" />
+          )}
+          <span>{audioBadgeLabel}</span>
+        </button>
+
+        <div className="h-4 w-px bg-white/10" />
+
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          aria-expanded={expanded}
+          aria-label={expanded ? 'Collapse Controls' : 'Expand Controls'}
+          className="flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] text-white/70 transition-colors hover:bg-white/10 hover:text-white"
+        >
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5" />
+          ) : (
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+          )}
+          <span className="hidden sm:inline">{expanded ? 'Hide' : 'Controls'}</span>
+        </button>
+      </div>
+    </aside>
+  );
+}
