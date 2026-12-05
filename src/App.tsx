@@ -215,6 +215,12 @@ export default function App() {
     if (next) setPlaybackState(next);
   }, []);
 
+  const handleSeekFileTo = useCallback((seconds: number) => {
+    audioRef.current?.seekFileTo(seconds);
+    const next = audioRef.current?.getPlaybackState();
+    if (next) setPlaybackState(next);
+  }, []);
+
   const handlePatchChange = useCallback((partial: Partial<PatchState>) => {
     setPatch((prev) => ({ ...prev, ...partial }));
   }, []);
@@ -300,6 +306,7 @@ export default function App() {
         isZenMode={zenMode}
         onTogglePlay={handleToggleFilePlay}
         onSeekBy={handleSeekFileBy}
+        onSeekTo={handleSeekFileTo}
       />
 
       {/* HUD Chrome (fades out completely in Zen Mode) */}

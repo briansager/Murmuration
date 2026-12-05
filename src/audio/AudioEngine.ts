@@ -116,12 +116,17 @@ export class AudioEngine {
 
   public seekFileBy(seconds: number): void {
     if (this.mode !== 'file' || !this.fileElement) return;
+    this.seekFileTo(this.fileElement.currentTime + seconds);
+  }
+
+  public seekFileTo(seconds: number): void {
+    if (this.mode !== 'file' || !this.fileElement) return;
+    if (!Number.isFinite(seconds)) return;
     const duration = this.fileElement.duration;
-    const nextTime = this.fileElement.currentTime + seconds;
     if (Number.isFinite(duration) && duration > 0) {
-      this.fileElement.currentTime = Math.min(duration, Math.max(0, nextTime));
+      this.fileElement.currentTime = Math.min(duration, Math.max(0, seconds));
     } else {
-      this.fileElement.currentTime = Math.max(0, nextTime);
+      this.fileElement.currentTime = Math.max(0, seconds);
     }
   }
 
