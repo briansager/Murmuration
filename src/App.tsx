@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Sparkles, VolumeX } from 'lucide-react';
+import { Eye, Sparkles, VolumeX } from 'lucide-react';
 import { AudioEngine } from './audio/AudioEngine';
 import { ControlDock } from './components/ControlDock';
 import { Simulation } from './engine/Simulation';
 import type { AudioSourceMode, PatchState } from './types/patch';
 import { decodePatchFromHash } from './utils/patchUrl';
+import { CanvasRecorder, isRecordingSupported } from './utils/recorder';
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const simulationRef = useRef<Simulation | null>(null);
   const audioRef = useRef<AudioEngine | null>(null);
+  const recorderRef = useRef<CanvasRecorder | null>(null);
+  const zenToastTimerRef = useRef<number | null>(null);
+  const lastCornerTapRef = useRef<number>(0);
 
   const [patch, setPatch] = useState<PatchState>(() =>
     decodePatchFromHash(window.location.hash)
@@ -20,10 +24,17 @@ export default function App() {
   const [loadedFileName, setLoadedFileName] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
   const [showWelcome, setShowWelcome] = useState(true);
+  const [zenMode, setZenMode] = useState(false);
+  const [showZenToast, setShowZenToast] = useState(false);
   const [showPerfHud, setShowPerfHud] = useState(false);
   const [perfStats, setPerfStats] = useState({ fps: 60, particleCount: 800 });
 
-  // Mount Simulation & AudioEngine once with clean teardown
+  const [recordingSupported] = useState(() => isRecordingSupported());
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingElapsed, setRecordingElapsed] = useState(0);
+  const [recordingError, setRecordingError] = useState<string | null>(null);
+
+  // Mount Simulation, AudioEngine, and CanvasRecorder once with clean teardown
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -31,6 +42,9 @@ export default function App() {
     const audio = new AudioEngine();
     audio.setSynthParams(patch.scale, patch.timbre);
     audioRef.current = audio;
+
+    const recorder = new CanvasRecorder();
+    recorderRef.current = recorder;
 
     const simulation = new Simulation(
       canvas,
@@ -53,10 +67,15 @@ export default function App() {
     simulation.start();
 
     return () => {
+      recorder.destroy();
+      recorderRef.current = null;
       simulation.destroy();
       simulationRef.current = null;
       audio.destroy();
       audioRef.current = null;
+      if (zenToastTimerRef.current !== null) {
+        window.clearTimeout(zenToastTimerRef.current);
+      }
     };
     // Intentionally mount-only; subsequent patch/audio changes flow via live setters below
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -85,7 +104,24 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  // Toggle lightweight Performance HUD on 'P' key
+  const setZenState = useCallback((nextZen: boolean) => {
+    setZenMode(nextZen);
+    if (zenToastTimerRef.current !== null) {
+      window.clearTimeout(zenToastTimerRef.current);
+      zenToastTimerRef.current = null;
+    }
+    if (nextZen) {
+      setShowZenToast(true);
+      zenToastTimerRef.current = window.setTimeout(() => {
+        setShowZenToast(false);
+        zenToastTimerRef.current = null;
+      }, 2500);
+    } else {
+      setShowZenToast(false);
+    }
+  }, []);
+
+  // Toggle Performance HUD ('P') and Zen Mode ('H')
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -98,6 +134,24 @@ export default function App() {
       }
       if (e.code === 'KeyP') {
         setShowPerfHud((prev) => !prev);
+      } else if (e.code === 'KeyH') {
+        setZenMode((prev) => {
+          const next = !prev;
+          if (zenToastTimerRef.current !== null) {
+            window.clearTimeout(zenToastTimerRef.current);
+            zenToastTimerRef.current = null;
+          }
+          if (next) {
+            setShowZenToast(true);
+            zenToastTimerRef.current = window.setTimeout(() => {
+              setShowZenToast(false);
+              zenToastTimerRef.current = null;
+            }, 2500);
+          } else {
+            setShowZenToast(false);
+          }
+          return next;
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -106,7 +160,7 @@ export default function App() {
 
   // Poll smoothed FPS & particle count only while Performance HUD is visible
   useEffect(() => {
-    if (!showPerfHud) return;
+    if (!showPerfHud || zenMode) return;
     const updateStats = () => {
       const stats = simulationRef.current?.getStats();
       if (stats) setPerfStats(stats);
@@ -114,7 +168,7 @@ export default function App() {
     updateStats();
     const id = window.setInterval(updateStats, 250);
     return () => window.clearInterval(id);
-  }, [showPerfHud]);
+  }, [showPerfHud, zenMode]);
 
   const handlePatchChange = useCallback((partial: Partial<PatchState>) => {
     setPatch((prev) => ({ ...prev, ...partial }));
@@ -139,6 +193,35 @@ export default function App() {
     []
   );
 
+  const handleToggleRecording = useCallback(() => {
+    const recorder = recorderRef.current;
+    const canvas = canvasRef.current;
+    if (!recorder || !canvas) return;
+
+    if (recorder.isRecording()) {
+      recorder.stop();
+      return;
+    }
+
+    setRecordingError(null);
+    const audioStream = audioRef.current?.getAudioStream() ?? null;
+    const result = recorder.start(canvas, audioStream, {
+      onTick: (elapsed) => setRecordingElapsed(elapsed),
+      onStop: (error) => {
+        setIsRecording(false);
+        setRecordingElapsed(0);
+        if (error) setRecordingError(error);
+      },
+    });
+
+    if (result.ok) {
+      setIsRecording(true);
+      setRecordingElapsed(0);
+    } else {
+      setRecordingError(result.error ?? 'Unable to start recording.');
+    }
+  }, []);
+
   const handleStartWithSound = useCallback(async () => {
     setShowWelcome(false);
     await handleSelectAudioMode('synth');
@@ -147,6 +230,24 @@ export default function App() {
   const handleExploreSilently = useCallback(() => {
     setShowWelcome(false);
   }, []);
+
+  const handleZenCornerTap = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (e.pointerType === 'mouse') {
+        setZenState(false);
+        return;
+      }
+      const now = performance.now();
+      if (now - lastCornerTapRef.current < 420) {
+        lastCornerTapRef.current = 0;
+        setZenState(false);
+      } else {
+        lastCornerTapRef.current = now;
+      }
+    },
+    [setZenState]
+  );
 
   const clickActionLabel = patch.mode === 'wells' ? 'Spawn Well' : 'Shockwave';
 
@@ -157,25 +258,97 @@ export default function App() {
         className="block h-full w-full cursor-crosshair touch-none"
       />
 
-      {/* Top-left floating title & pause indicator */}
-      <header className="pointer-events-none fixed top-5 left-5 z-10 flex items-center gap-3">
-        <h1 className="font-mono text-xs font-medium tracking-[0.28em] text-white/65">
-          MURMURATION
-        </h1>
-        {paused && (
-          <span className="rounded border border-amber-300/35 bg-amber-400/10 px-2 py-0.5 font-mono text-[10px] tracking-[0.2em] text-amber-200/90">
-            PAUSED
-          </span>
-        )}
-      </header>
+      {/* HUD Chrome (fades out completely in Zen Mode) */}
+      <AnimatePresence>
+        {!zenMode && (
+          <motion.div
+            key="hud-layer"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.25, ease: 'easeOut' }}
+            className="pointer-events-none fixed inset-0 z-10"
+          >
+            {/* Top-left floating title & pause indicator */}
+            <header className="pointer-events-none fixed top-5 left-5 flex items-center gap-3">
+              <h1 className="font-mono text-xs font-medium tracking-[0.28em] text-white/65">
+                MURMURATION
+              </h1>
+              {paused && (
+                <span className="rounded border border-amber-300/35 bg-amber-400/10 px-2 py-0.5 font-mono text-[10px] tracking-[0.2em] text-amber-200/90">
+                  PAUSED
+                </span>
+              )}
+            </header>
 
-      {/* Optional top-right Performance HUD (toggled via 'P') */}
-      {showPerfHud && (
-        <div className="pointer-events-none fixed top-5 right-5 z-10 rounded-full border border-white/10 bg-[#0f0f1a]/70 px-3 py-1 font-mono text-[11px] text-white/75 backdrop-blur-md">
-          <span>{perfStats.fps} FPS</span>
-          <span className="mx-1.5 text-white/30">·</span>
-          <span>{perfStats.particleCount} particles</span>
-        </div>
+            {/* Optional top-right Performance HUD (toggled via 'P') */}
+            {showPerfHud && (
+              <div className="pointer-events-none fixed top-5 right-5 rounded-full border border-white/10 bg-[#0f0f1a]/70 px-3 py-1 font-mono text-[11px] text-white/75 backdrop-blur-md">
+                <span>{perfStats.fps} FPS</span>
+                <span className="mx-1.5 text-white/30">·</span>
+                <span>{perfStats.particleCount} particles</span>
+              </div>
+            )}
+
+            {/* Bottom-left compact controls legend */}
+            <footer className="pointer-events-none fixed bottom-4 left-4 max-w-[calc(100vw-14rem)] sm:left-5 sm:max-w-[calc(100vw-20rem)]">
+              <p className="hidden font-mono text-[11px] leading-relaxed text-white/45 sm:block">
+                Move: Attract · Hold: Repel · Click/Tap: {clickActionLabel} · Space: Pause · R: Scatter · H: Zen
+              </p>
+              <p className="block font-mono text-[10px] leading-snug text-white/45 sm:hidden">
+                Drag: Attract · Hold: Repel · Tap: {patch.mode === 'wells' ? 'Well' : 'Pulse'}
+              </p>
+            </footer>
+
+            {/* Bottom-right collapsible control dock */}
+            <div className="pointer-events-auto">
+              <ControlDock
+                patch={patch}
+                audioMode={audioMode}
+                audioError={audioError}
+                loadedFileName={loadedFileName}
+                isRecording={isRecording}
+                recordingElapsed={recordingElapsed}
+                recordingSupported={recordingSupported}
+                recordingError={recordingError}
+                onPatchChange={handlePatchChange}
+                onSelectAudioMode={handleSelectAudioMode}
+                onToggleRecording={handleToggleRecording}
+                onEnterZen={() => setZenState(true)}
+              />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Zen Mode Brief Toast (auto-fades after 2.5s) */}
+      <AnimatePresence>
+        {zenMode && showZenToast && (
+          <motion.div
+            key="zen-toast"
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.25 }}
+            className="pointer-events-none fixed top-6 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/10 bg-[#0f0f1a]/75 px-4 py-1.5 font-mono text-[11px] whitespace-nowrap text-white/75 shadow-lg backdrop-blur-md"
+          >
+            Zen Mode · Press H or double-tap corner to exit
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Subtle Low-Opacity Corner Exit Button while in Zen Mode */}
+      {zenMode && (
+        <button
+          type="button"
+          onPointerDown={handleZenCornerTap}
+          onClick={(e) => e.stopPropagation()}
+          title="Exit Zen Mode (H)"
+          aria-label="Exit Zen Mode"
+          className="fixed right-4 bottom-4 z-20 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#0f0f1a]/50 text-white/75 opacity-20 backdrop-blur-sm transition-opacity hover:opacity-85 active:opacity-90"
+        >
+          <Eye className="h-4 w-4" />
+        </button>
       )}
 
       {/* First-Visit Welcome Overlay */}
@@ -229,26 +402,6 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
-
-      {/* Bottom-left compact controls legend (condensed for narrow touch viewports) */}
-      <footer className="pointer-events-none fixed bottom-4 left-4 z-10 max-w-[calc(100vw-13.5rem)] sm:left-5 sm:max-w-[calc(100vw-18rem)]">
-        <p className="hidden font-mono text-[11px] leading-relaxed text-white/45 sm:block">
-          Move: Attract · Hold: Repel · Click/Tap: {clickActionLabel} · Space: Pause · R: Scatter
-        </p>
-        <p className="block font-mono text-[10px] leading-snug text-white/45 sm:hidden">
-          Drag: Attract · Hold: Repel · Tap: {patch.mode === 'wells' ? 'Well' : 'Pulse'}
-        </p>
-      </footer>
-
-      {/* Bottom-right collapsible control dock */}
-      <ControlDock
-        patch={patch}
-        audioMode={audioMode}
-        audioError={audioError}
-        loadedFileName={loadedFileName}
-        onPatchChange={handlePatchChange}
-        onSelectAudioMode={handleSelectAudioMode}
-      />
     </main>
   );
 }

@@ -111,3 +111,83 @@ export const DEFAULT_PATCH: PatchState = {
   turbulence: 1.0,
   trailLength: 0.65,
 };
+
+export interface CuratedPreset {
+  id: string;
+  name: string;
+  patch: PatchState;
+}
+
+export const CURATED_PRESETS: readonly CuratedPreset[] = [
+  {
+    id: 'deep-space',
+    name: 'Deep Space',
+    patch: {
+      mode: 'murmuration',
+      scale: 'Pentatonic',
+      timbre: 'Ethereal',
+      palette: 'Nebula',
+      turbulence: 0.55,
+      trailLength: 0.85,
+    },
+  },
+  {
+    id: 'bioluminescent-swarm',
+    name: 'Bioluminescent Swarm',
+    patch: {
+      mode: 'boids',
+      scale: 'Lydian',
+      timbre: 'Glass',
+      palette: 'Bioluminescent',
+      turbulence: 1.0,
+      trailLength: 0.58,
+    },
+  },
+  {
+    id: 'gravity-harp',
+    name: 'Gravity Harp',
+    patch: {
+      mode: 'wells',
+      scale: 'Hirajoshi',
+      timbre: 'Glass',
+      palette: 'Nebula',
+      turbulence: 0.5,
+      trailLength: 0.82,
+    },
+  },
+  {
+    id: 'solar-vortex',
+    name: 'Solar Vortex',
+    patch: {
+      mode: 'vortex',
+      scale: 'Minor',
+      timbre: 'Warm',
+      palette: 'Solar',
+      turbulence: 1.65,
+      trailLength: 0.28,
+    },
+  },
+  {
+    id: 'cyber-grid',
+    name: 'Cyber Grid',
+    patch: {
+      mode: 'grid',
+      scale: 'Pentatonic',
+      timbre: 'Warm',
+      palette: 'Monochrome',
+      turbulence: 1.05,
+      trailLength: 0.25,
+    },
+  },
+] as const;
+
+export function matchesPatch(a: PatchState, b: PatchState): boolean {
+  return (
+    a.mode === b.mode &&
+    a.scale === b.scale &&
+    a.timbre === b.timbre &&
+    a.palette === b.palette &&
+    Math.abs(a.turbulence - b.turbulence) < 0.01 &&
+    Math.abs(a.trailLength - b.trailLength) < 0.01
+  );
+}

@@ -3,34 +3,46 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   Check,
   ChevronDown,
+  Circle,
+  EyeOff,
   FileAudio,
   Layers,
   Mic,
   Share2,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import {
   BEHAVIOR_MODES,
   BEHAVIOR_MODE_LABELS,
+  CURATED_PRESETS,
   PALETTES,
   PALETTE_SPECS,
   SCALES,
   TIMBRES,
+  matchesPatch,
   type AudioSourceMode,
   type PatchState,
 } from '../types/patch';
 import { buildShareUrl, encodePatchToHash } from '../utils/patchUrl';
+import { formatRecordingTime } from '../utils/recorder';
 
 interface ControlDockProps {
   patch: PatchState;
   audioMode: AudioSourceMode;
   audioError: string | null;
   loadedFileName: string | null;
+  isRecording: boolean;
+  recordingElapsed: number;
+  recordingSupported: boolean;
+  recordingError: string | null;
   onPatchChange: (next: Partial<PatchState>) => void;
   onSelectAudioMode: (mode: AudioSourceMode, file?: File) => void;
+  onToggleRecording: () => void;
+  onEnterZen: () => void;
 }
 
 export function ControlDock({
@@ -38,8 +50,14 @@ export function ControlDock({
   audioMode,
   audioError,
   loadedFileName,
+  isRecording,
+  recordingElapsed,
+  recordingSupported,
+  recordingError,
   onPatchChange,
   onSelectAudioMode,
+  onToggleRecording,
+  onEnterZen,
 }: ControlDockProps) {
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -134,8 +152,34 @@ export function ControlDock({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.96 }}
             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            className="max-h-[75dvh] w-[296px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#0f0f1a]/80 p-4 shadow-2xl backdrop-blur-md"
+            className="max-h-[75dvh] w-[296px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#0f0f1a]/82 p-4 shadow-2xl backdrop-blur-md"
           >
+            {/* Curated Presets Row */}
+            <div className="mb-3.5">
+              <div className="mb-1.5 text-[10px] tracking-[0.18em] text-white/45 uppercase">
+                Presets
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {CURATED_PRESETS.map((preset) => {
+                  const active = matchesPatch(patch, preset.patch);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => onPatchChange(preset.patch)}
+                      className={`cursor-pointer rounded-lg border px-2 py-1 text-[10px] transition-colors ${
+                        active
+                          ? 'border-violet-300/55 bg-violet-400/20 text-violet-100 shadow-sm'
+                          : 'border-white/10 bg-white/[0.04] text-white/65 hover:border-white/20 hover:text-white/90'
+                      }`}
+                    >
+                      {preset.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Prominent Mode Selector */}
             <div className="mb-3.5">
               <div className="mb-1.5 flex items-center justify-between text-[10px] tracking-[0.18em] text-white/45 uppercase">
@@ -339,30 +383,97 @@ export function ControlDock({
               </div>
             </div>
 
-            {/* Share Patch Link */}
-            <button
-              type="button"
-              onClick={handleCopyShareLink}
-              className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-[11px] font-medium text-white/85 transition-colors hover:bg-white/[0.12] hover:text-white"
-            >
-              {copied ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-300" />
-                  <span className="text-emerald-200">Copied!</span>
-                </>
-              ) : (
-                <>
-                  <Share2 className="h-3.5 w-3.5" />
-                  <span>Copy Share Link</span>
-                </>
+            {/* Action Buttons: Record + Zen + Copy Share Link */}
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  disabled={!recordingSupported}
+                  title={
+                    recordingSupported
+                      ? isRecording
+                        ? 'Stop recording and download WebM'
+                        : 'Record up to 15s WebM clip'
+                      : 'Video recording is not supported in this browser'
+                  }
+                  onClick={onToggleRecording}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-[11px] font-medium transition-colors ${
+                    !recordingSupported
+                      ? 'cursor-not-allowed border-white/5 bg-white/[0.02] text-white/30'
+                      : isRecording
+                        ? 'cursor-pointer border-rose-400/50 bg-rose-500/20 text-rose-100 hover:bg-rose-500/30'
+                        : 'cursor-pointer border-white/12 bg-white/[0.05] text-white/80 hover:bg-white/[0.11] hover:text-white'
+                  }`}
+                >
+                  {isRecording ? (
+                    <>
+                      <Square className="h-3 w-3 fill-rose-300 text-rose-300" />
+                      <span>{formatRecordingTime(recordingElapsed)}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Circle className="h-3 w-3 fill-rose-400/80 text-rose-400/80" />
+                      <span>Record</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onEnterZen}
+                  title="Enter Zen Mode (H)"
+                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-2.5 py-2 text-[11px] font-medium text-white/80 transition-colors hover:bg-white/[0.11] hover:text-white"
+                >
+                  <EyeOff className="h-3.5 w-3.5" />
+                  <span>Zen Mode</span>
+                </button>
+              </div>
+
+              {recordingError && (
+                <p className="text-[10px] leading-snug text-rose-300/90">
+                  {recordingError}
+                </p>
               )}
-            </button>
+
+              <button
+                type="button"
+                onClick={handleCopyShareLink}
+                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-[11px] font-medium text-white/85 transition-colors hover:bg-white/[0.12] hover:text-white"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-emerald-300" />
+                    <span className="text-emerald-200">Copied!</span>
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="h-3.5 w-3.5" />
+                    <span>Copy Share Link</span>
+                  </>
+                )}
+              </button>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* Collapsed / Anchor Pill with Quick Mode Cycle + Audio Toggle + Expand */}
+      {/* Collapsed / Anchor Pill with Live Recording Indicator + Quick Mode Cycle + Audio + Zen + Expand */}
       <div className="flex items-center gap-1 rounded-full border border-white/10 bg-[#0f0f1a]/75 p-1 shadow-xl backdrop-blur-md">
+        {isRecording && (
+          <>
+            <button
+              type="button"
+              onClick={onToggleRecording}
+              title="Stop recording and save WebM"
+              className="flex cursor-pointer items-center gap-1.5 rounded-full bg-rose-500/20 px-2.5 py-1.5 text-[11px] text-rose-200 transition-colors hover:bg-rose-500/30"
+            >
+              <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" />
+              <span>{formatRecordingTime(recordingElapsed)}</span>
+            </button>
+            <div className="h-4 w-px bg-white/10" />
+          </>
+        )}
+
         <button
           type="button"
           onClick={handleCycleMode}
@@ -391,6 +502,18 @@ export function ControlDock({
             <Volume2 className="h-3.5 w-3.5" />
           )}
           <span className="hidden sm:inline">{audioBadgeLabel}</span>
+        </button>
+
+        <div className="h-4 w-px bg-white/10" />
+
+        <button
+          type="button"
+          onClick={onEnterZen}
+          title="Zen Mode (H)"
+          aria-label="Enter Zen Mode"
+          className="flex cursor-pointer items-center justify-center rounded-full p-1.5 text-white/65 transition-colors hover:bg-white/10 hover:text-white"
+        >
+          <EyeOff className="h-3.5 w-3.5" />
         </button>
 
         <div className="h-4 w-px bg-white/10" />

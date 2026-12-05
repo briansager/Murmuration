@@ -38,6 +38,7 @@ export class AudioEngine {
   private compressor: DynamicsCompressorNode | null = null;
   private synthBus: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
+  private recordDest: MediaStreamAudioDestinationNode | null = null;
 
   // External reactive sources
   private micStream: MediaStream | null = null;
@@ -73,6 +74,14 @@ export class AudioEngine {
   public setSynthParams(scale: ScaleName, timbre: TimbreName): void {
     this.scale = scale;
     this.timbre = timbre;
+  }
+
+  public getAudioStream(): MediaStream | null {
+    if (this.mode === 'muted') return null;
+    if (this.mode === 'mic' && this.micStream) {
+      return this.micStream;
+    }
+    return this.recordDest?.stream ?? null;
   }
 
   private ensureContext(): AudioContext {
@@ -125,13 +134,17 @@ export class AudioEngine {
       delayNode.connect(delayWet);
       delayWet.connect(compressor);
 
+      const recordDest = ctx.createMediaStreamDestination();
+
       compressor.connect(masterGain);
       masterGain.connect(ctx.destination);
+      masterGain.connect(recordDest);
 
       this.compressor = compressor;
       this.masterGain = masterGain;
       this.synthBus = synthBus;
       this.analyser = analyser;
+      this.recordDest = recordDest;
     }
 
     if (this.ctx.state === 'suspended') {
@@ -320,6 +333,7 @@ export class AudioEngine {
       this.compressor = null;
       this.synthBus = null;
       this.analyser = null;
+      this.recordDest = null;
       void ctx.close().catch(() => {});
     }
     this.mode = 'muted';
