@@ -888,7 +888,7 @@ export class Simulation {
           startRadius,
           maxRadius: Math.hypot(W, H) * 0.56,
           life: 1,
-          strength: Math.max(0.6, beat),
+          strength: Math.max(0.65, beat),
         });
       }
 

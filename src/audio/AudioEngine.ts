@@ -33,11 +33,17 @@ const SCALE_INTERVALS: Record<ScaleName, readonly number[]> = {
 const MAX_VOICES = 9;
 const GESTURE_COOLDOWN_MS = 115;
 const CLUSTER_COOLDOWN_MS = 450;
-const BEAT_COOLDOWN_MS = 420;
+const BEAT_COOLDOWN_MS = 400;
 const FLUX_WINDOW_SIZE = 36;
 const FLUX_SENSITIVITY = 2.1;
 const FLUX_NOISE_FLOOR = 0.035;
 const FLUX_RELATIVE_MULT = 1.65;
+const VIS_BAR_SAMPLES = 48;
+const VIS_TOP_COUNT = 10; // top ~20% tallest rendered bars
+const VIS_BASELINE_WINDOW = 28;
+const VIS_DELTA_THRESHOLD = 0.085;
+const VIS_BASELINE_MULT = 1.28;
+const VIS_MIN_PEAK = 0.22;
 const BASE_MIDI_NOTE = 48; // C3
 
 function midiToFreq(midi: number): number {
@@ -86,12 +92,17 @@ export class AudioEngine {
   private lastGestureTime = 0;
   private lastClusterTime = 0;
 
-  // Analyzer & adaptive spectral-flux beat detection (sampled inside Simulation's rAF loop)
+  // Analyzer & adaptive visualizer-spike + kick-flux beat detection (sampled inside Simulation's rAF loop)
   private freqBins = new Uint8Array(512);
   private prevLowBins = new Float32Array(16);
   private fluxHistory = new Float32Array(FLUX_WINDOW_SIZE);
   private fluxCursor = 0;
   private fluxCount = 0;
+  private visBarScratch = new Float32Array(VIS_BAR_SAMPLES);
+  private visHistory = new Float32Array(VIS_BASELINE_WINDOW);
+  private visCursor = 0;
+  private visCount = 0;
+  private prevVisPeak = 0;
   private smoothBass = 0;
   private smoothMids = 0;
   private smoothHighs = 0;
@@ -449,6 +460,10 @@ export class AudioEngine {
     this.fluxHistory.fill(0);
     this.fluxCursor = 0;
     this.fluxCount = 0;
+    this.visHistory.fill(0);
+    this.visCursor = 0;
+    this.visCount = 0;
+    this.prevVisPeak = 0;
     this.beatImpulse = 0;
     this.lastBeatTime = 0;
   }
@@ -809,11 +824,51 @@ export class AudioEngine {
     const rawHighs = highSum / ((highEnd - highStart + 1) * 255);
     this.smoothHighs += (rawHighs - this.smoothHighs) * 0.24;
 
-    // Compute rolling mean + stdDev over recent flux window BEFORE inserting current frame
-    let beatTriggered = false;
-    this.beatImpulse *= 0.86;
-    if (this.beatImpulse < 0.005) this.beatImpulse = 0;
+    // 1. Visualizer-synced peak metric: average of top ~20% tallest rendered spectrum bars
+    const visMaxBin = Math.min(binCount - 1, Math.floor(binCount * 0.32));
+    for (let i = 0; i < VIS_BAR_SAMPLES; i++) {
+      const frac = (i + 0.5) / VIS_BAR_SAMPLES;
+      const binIdx = Math.min(visMaxBin, Math.floor(frac * visMaxBin));
+      this.visBarScratch[i] = this.freqBins[binIdx] / 255;
+    }
+    this.visBarScratch.sort();
+    let topBarSum = 0;
+    for (let i = VIS_BAR_SAMPLES - VIS_TOP_COUNT; i < VIS_BAR_SAMPLES; i++) {
+      topBarSum += this.visBarScratch[i];
+    }
+    const visPeak = topBarSum / VIS_TOP_COUNT;
 
+    let visBaseline = 0;
+    if (this.visCount > 0) {
+      let visSum = 0;
+      for (let i = 0; i < this.visCount; i++) {
+        visSum += this.visHistory[i];
+      }
+      visBaseline = visSum / this.visCount;
+    }
+
+    const visDelta = visPeak - this.prevVisPeak;
+    const visSpike =
+      this.visCount >= 6 &&
+      visDelta > VIS_DELTA_THRESHOLD &&
+      visPeak > visBaseline * VIS_BASELINE_MULT &&
+      visPeak > VIS_MIN_PEAK;
+
+    const visStrength = visSpike
+      ? clamp01(
+          0.65 +
+            Math.min(
+              1,
+              (visDelta - VIS_DELTA_THRESHOLD) / 0.16 +
+                Math.max(0, visPeak - visBaseline * VIS_BASELINE_MULT) / 0.28
+            ) *
+              0.35
+        )
+      : 0;
+
+    // 2. Kick-only spectral-flux onset check (40Hz–110Hz)
+    let kickDrop = false;
+    let kickStrength = 0;
     if (this.fluxCount >= 8) {
       let sum = 0;
       let sumSq = 0;
@@ -830,23 +885,38 @@ export class AudioEngine {
         mean + FLUX_SENSITIVITY * stdDev
       );
 
-      const now = performance.now();
       if (
         rawBass > 0.14 &&
         flux > adaptiveThreshold &&
-        flux > mean * FLUX_RELATIVE_MULT &&
-        now - this.lastBeatTime >= BEAT_COOLDOWN_MS
+        flux > mean * FLUX_RELATIVE_MULT
       ) {
+        kickDrop = true;
         const excess = flux - adaptiveThreshold;
         const normExcess = excess / Math.max(0.025, stdDev * 1.5 + 0.03);
-        const strength = clamp01(0.6 + Math.min(1, normExcess) * 0.4);
-        this.beatImpulse = strength;
-        this.lastBeatTime = now;
-        beatTriggered = true;
+        kickStrength = clamp01(0.65 + Math.min(1, normExcess) * 0.35);
       }
     }
 
-    // Push current flux into rolling window
+    // 3. Unified refractory cooldown (~400ms) across visualizer spike & kick drop
+    let beatTriggered = false;
+    this.beatImpulse *= 0.86;
+    if (this.beatImpulse < 0.005) this.beatImpulse = 0;
+
+    const now = performance.now();
+    if ((visSpike || kickDrop) && now - this.lastBeatTime >= BEAT_COOLDOWN_MS) {
+      this.beatImpulse = Math.max(visStrength, kickStrength);
+      this.lastBeatTime = now;
+      beatTriggered = true;
+    }
+
+    // Push current visualizer peak & kick flux into rolling windows
+    this.prevVisPeak = visPeak;
+    this.visHistory[this.visCursor] = visPeak;
+    this.visCursor = (this.visCursor + 1) % VIS_BASELINE_WINDOW;
+    if (this.visCount < VIS_BASELINE_WINDOW) {
+      this.visCount++;
+    }
+
     this.fluxHistory[this.fluxCursor] = flux;
     this.fluxCursor = (this.fluxCursor + 1) % FLUX_WINDOW_SIZE;
     if (this.fluxCount < FLUX_WINDOW_SIZE) {
