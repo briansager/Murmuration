@@ -126,7 +126,7 @@ export function ControlDock({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.96 }}
             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            className="w-[292px] max-w-[calc(100vw-2rem)] rounded-2xl border border-white/10 bg-[#0f0f1a]/80 p-4 shadow-2xl backdrop-blur-md"
+            className="max-h-[75dvh] w-[292px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#0f0f1a]/80 p-4 shadow-2xl backdrop-blur-md"
           >
             {/* Audio Source */}
             <div className="mb-3.5">

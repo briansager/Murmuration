@@ -17,6 +17,8 @@ export default function App() {
   const [audioError, setAudioError] = useState<string | null>(null);
   const [loadedFileName, setLoadedFileName] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
+  const [showPerfHud, setShowPerfHud] = useState(false);
+  const [perfStats, setPerfStats] = useState({ fps: 60, particleCount: 800 });
 
   // Mount Simulation & AudioEngine once with clean teardown
   useEffect(() => {
@@ -78,6 +80,37 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
+  // Toggle lightweight Performance HUD on 'P' key
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement ||
+        e.target instanceof HTMLButtonElement
+      ) {
+        return;
+      }
+      if (e.code === 'KeyP') {
+        setShowPerfHud((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Poll smoothed FPS & particle count only while Performance HUD is visible
+  useEffect(() => {
+    if (!showPerfHud) return;
+    const updateStats = () => {
+      const stats = simulationRef.current?.getStats();
+      if (stats) setPerfStats(stats);
+    };
+    updateStats();
+    const id = window.setInterval(updateStats, 250);
+    return () => window.clearInterval(id);
+  }, [showPerfHud]);
+
   const handlePatchChange = useCallback((partial: Partial<PatchState>) => {
     setPatch((prev) => ({ ...prev, ...partial }));
   }, []);
@@ -120,10 +153,22 @@ export default function App() {
         )}
       </header>
 
-      {/* Bottom-left compact controls legend */}
-      <footer className="pointer-events-none fixed bottom-4 left-5 z-10 max-w-[calc(100vw-13rem)]">
-        <p className="font-mono text-[11px] leading-relaxed text-white/45">
+      {/* Optional top-right Performance HUD (toggled via 'P') */}
+      {showPerfHud && (
+        <div className="pointer-events-none fixed top-5 right-5 z-10 rounded-full border border-white/10 bg-[#0f0f1a]/70 px-3 py-1 font-mono text-[11px] text-white/75 backdrop-blur-md">
+          <span>{perfStats.fps} FPS</span>
+          <span className="mx-1.5 text-white/30">·</span>
+          <span>{perfStats.particleCount} particles</span>
+        </div>
+      )}
+
+      {/* Bottom-left compact controls legend (condensed for narrow touch viewports) */}
+      <footer className="pointer-events-none fixed bottom-4 left-4 z-10 max-w-[calc(100vw-10.5rem)] sm:left-5 sm:max-w-[calc(100vw-14rem)]">
+        <p className="hidden font-mono text-[11px] leading-relaxed text-white/45 sm:block">
           Move: Attract · Hold: Repel · Click/Tap: Shockwave · Space: Pause · R: Scatter
+        </p>
+        <p className="block font-mono text-[10px] leading-snug text-white/45 sm:hidden">
+          Drag: Attract · Hold: Repel · Tap: Pulse
         </p>
       </footer>
 

@@ -183,6 +183,7 @@ export class Simulation {
   private paused = false;
   private rafId: number | null = null;
   private lastTime = 0;
+  private smoothedFps = 60;
   private lastClusterCheckTime = 0;
 
   // Latest audio analysis snapshot (sampled once per frame in loop)
@@ -296,6 +297,13 @@ export class Simulation {
 
   public isPaused(): boolean {
     return this.paused;
+  }
+
+  public getStats(): { fps: number; particleCount: number } {
+    return {
+      fps: this.paused ? 0 : Math.round(this.smoothedFps),
+      particleCount: this.count,
+    };
   }
 
   public scatter(): void {
@@ -696,6 +704,15 @@ export class Simulation {
     const W = this.width;
     const H = this.height;
 
+    const reactiveCenter =
+      this.config.audioMode === 'mic' || this.config.audioMode === 'file';
+    const centerX = W * 0.5;
+    const centerY = H * 0.5;
+    const orbitRadius = reactiveCenter ? this.getVisualizerBaseRadius(bass) * 1.15 : 0;
+    const orbitRadiusSq = orbitRadius * orbitRadius;
+    const orbitPushStrength = 0.24 * dtScale;
+    const orbitSwirlStrength = 0.13 * dtScale;
+
     let peakSpeedSq = 0;
     let peakX = 0;
     let peakY = 0;
@@ -795,7 +812,25 @@ export class Simulation {
         }
       }
 
-      // 5. Radial shockwaves
+      // 5. Gentle orbital repulsion around center visualizer (Mic / File modes only)
+      if (reactiveCenter) {
+        const cdx = x - centerX;
+        const cdy = y - centerY;
+        const cdist2 = cdx * cdx + cdy * cdy;
+        if (cdist2 < orbitRadiusSq) {
+          const cd = Math.sqrt(cdist2) || 1;
+          const falloff = (orbitRadius - cd) / orbitRadius;
+          const rx = cdx / cd;
+          const ry = cdy / cd;
+          // Radial push outward + gentle counter-clockwise tangential swirl
+          const radialPush = (0.35 + falloff * 0.65) * falloff * orbitPushStrength;
+          const swirlPush = falloff * orbitSwirlStrength;
+          nvx += rx * radialPush - ry * swirlPush;
+          nvy += ry * radialPush + rx * swirlPush;
+        }
+      }
+
+      // 6. Radial shockwaves
       for (let s = 0; s < shockwaveCount; s++) {
         const sw = shockwaves[s];
         const sdx = x - sw.x;
@@ -867,12 +902,7 @@ export class Simulation {
     ctx.fillStyle = `rgba(10, 10, 18, ${fadeAlpha.toFixed(3)})`;
     ctx.fillRect(0, 0, W, H);
 
-    // 2. Subtle center radial spectrum ring when Mic or Audio File is active
-    if (this.audioSnapshot.active) {
-      this.renderRadialSpectrum(ctx, W * 0.5, H * 0.5, bass, highs, this.audioSnapshot.bins);
-    }
-
-    // 3. Collect & batch constellation links using spatial hash (forward neighbors only)
+    // 2. Collect & batch constellation links using spatial hash (forward neighbors only)
     this.linkBucketSizes.fill(0);
     this.linkCounts.fill(0, 0, this.count);
 
@@ -962,7 +992,12 @@ export class Simulation {
       ctx.fill();
     }
 
-    // 5. Subtle visual halo when actively holding to repel
+    // 5. Center radial spectrum ring rendered ON TOP of links and particles (Mic / File only)
+    if (this.audioSnapshot.active) {
+      this.renderRadialSpectrum(ctx, W * 0.5, H * 0.5, bass, highs, this.audioSnapshot.bins);
+    }
+
+    // 6. Subtle visual halo when actively holding to repel
     if (this.pointer.active && this.pointer.repelling) {
       ctx.beginPath();
       ctx.arc(this.pointer.x, this.pointer.y, 26, 0, TWO_PI);
@@ -983,6 +1018,11 @@ export class Simulation {
     }
   }
 
+  private getVisualizerBaseRadius(bass: number): number {
+    const minDim = Math.min(this.width, this.height);
+    return Math.max(54, Math.min(115, minDim * 0.14)) + bass * 26;
+  }
+
   private renderRadialSpectrum(
     ctx: CanvasRenderingContext2D,
     centerX: number,
@@ -992,15 +1032,33 @@ export class Simulation {
     bins: Uint8Array
   ): void {
     const minDim = Math.min(this.width, this.height);
-    const baseRadius = Math.max(54, Math.min(115, minDim * 0.14)) + bass * 26;
+    const baseRadius = this.getVisualizerBaseRadius(bass);
     const maxBarLen = Math.max(48, Math.min(125, minDim * 0.16));
     const numBars = Math.min(bins.length, 96);
     const [lr, lg, lb] = PALETTE_SPECS[this.config.palette].linkRgb;
 
+    // Soft dark radial halo behind the ring so spectrum bars stay crisp over trails
+    const haloRadius = baseRadius + maxBarLen * 0.55;
+    const halo = ctx.createRadialGradient(
+      centerX,
+      centerY,
+      0,
+      centerX,
+      centerY,
+      haloRadius
+    );
+    halo.addColorStop(0, 'rgba(10, 10, 18, 0.72)');
+    halo.addColorStop(0.62, 'rgba(10, 10, 18, 0.42)');
+    halo.addColorStop(1, 'rgba(10, 10, 18, 0)');
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, haloRadius, 0, TWO_PI);
+    ctx.fillStyle = halo;
+    ctx.fill();
+
     // Soft inner breathing ring
     ctx.beginPath();
     ctx.arc(centerX, centerY, baseRadius - 8, 0, TWO_PI);
-    ctx.strokeStyle = `rgba(${lr}, ${lg}, ${lb}, ${(0.08 + bass * 0.22).toFixed(3)})`;
+    ctx.strokeStyle = `rgba(${lr}, ${lg}, ${lb}, ${(0.12 + bass * 0.25).toFixed(3)})`;
     ctx.lineWidth = 1;
     ctx.stroke();
 
@@ -1015,7 +1073,7 @@ export class Simulation {
       ctx.moveTo(centerX + cosA * baseRadius, centerY + sinA * baseRadius);
       ctx.lineTo(centerX + cosA * (baseRadius + barH), centerY + sinA * (baseRadius + barH));
     }
-    ctx.strokeStyle = `rgba(${lr}, ${lg}, ${lb}, ${(0.28 + highs * 0.32).toFixed(3)})`;
+    ctx.strokeStyle = `rgba(${lr}, ${lg}, ${lb}, ${(0.38 + highs * 0.38).toFixed(3)})`;
     ctx.lineWidth = 1.5;
     ctx.stroke();
   }
@@ -1057,6 +1115,10 @@ export class Simulation {
     this.lastTime = now;
 
     if (!this.paused) {
+      if (rawDt > 0.001 && rawDt < 1) {
+        const instFps = 1 / rawDt;
+        this.smoothedFps += (instFps - this.smoothedFps) * 0.12;
+      }
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
       if (this.callbacks.sampleAudio) {
         this.audioSnapshot = this.callbacks.sampleAudio();
