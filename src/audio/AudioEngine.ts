@@ -7,6 +7,7 @@ export interface AudioAnalysisSnapshot {
   highs: number;
   energy: number;
   beat: number;
+  beatTriggered: boolean;
   bins: Uint8Array;
 }
 
@@ -32,7 +33,10 @@ const SCALE_INTERVALS: Record<ScaleName, readonly number[]> = {
 const MAX_VOICES = 9;
 const GESTURE_COOLDOWN_MS = 115;
 const CLUSTER_COOLDOWN_MS = 450;
-const BEAT_COOLDOWN_MS = 160;
+const BEAT_COOLDOWN_MS = 220;
+const FLUX_WINDOW_SIZE = 36;
+const FLUX_SENSITIVITY = 1.45;
+const FLUX_NOISE_FLOOR = 0.022;
 const BASE_MIDI_NOTE = 48; // C3
 
 function midiToFreq(midi: number): number {
@@ -81,12 +85,15 @@ export class AudioEngine {
   private lastGestureTime = 0;
   private lastClusterTime = 0;
 
-  // Analyzer & beat detection state (sampled inside Simulation's single rAF loop)
-  private freqBins = new Uint8Array(256);
+  // Analyzer & adaptive spectral-flux beat detection (sampled inside Simulation's rAF loop)
+  private freqBins = new Uint8Array(512);
+  private prevLowBins = new Float32Array(16);
+  private fluxHistory = new Float32Array(FLUX_WINDOW_SIZE);
+  private fluxCursor = 0;
+  private fluxCount = 0;
   private smoothBass = 0;
   private smoothMids = 0;
   private smoothHighs = 0;
-  private rollingBassAvg = 0;
   private beatImpulse = 0;
   private lastBeatTime = 0;
 
@@ -195,8 +202,8 @@ export class AudioEngine {
       delayWet.gain.setValueAtTime(0.26, ctx.currentTime);
 
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      analyser.smoothingTimeConstant = 0.76;
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.66;
       this.freqBins = new Uint8Array(analyser.frequencyBinCount);
 
       synthBus.connect(masterFilter);
@@ -437,7 +444,10 @@ export class AudioEngine {
   }
 
   private resetAnalysisState(): void {
-    this.rollingBassAvg = 0;
+    this.prevLowBins.fill(0);
+    this.fluxHistory.fill(0);
+    this.fluxCursor = 0;
+    this.fluxCount = 0;
     this.beatImpulse = 0;
     this.lastBeatTime = 0;
   }
@@ -729,13 +739,14 @@ export class AudioEngine {
   public sampleAnalysis(): AudioAnalysisSnapshot {
     const reactive =
       (this.mode === 'system' || this.mode === 'mic' || this.mode === 'file') &&
-      this.analyser !== null;
+      this.analyser !== null &&
+      this.ctx !== null;
 
-    if (!reactive || !this.analyser) {
+    if (!reactive || !this.analyser || !this.ctx) {
       this.smoothBass *= 0.88;
       this.smoothMids *= 0.88;
       this.smoothHighs *= 0.88;
-      this.beatImpulse *= 0.82;
+      this.beatImpulse *= 0.84;
       if (this.smoothBass < 0.001) this.smoothBass = 0;
       if (this.smoothMids < 0.001) this.smoothMids = 0;
       if (this.smoothHighs < 0.001) this.smoothHighs = 0;
@@ -748,52 +759,96 @@ export class AudioEngine {
         highs: this.smoothHighs,
         energy: 0,
         beat: this.beatImpulse,
+        beatTriggered: false,
         bins: this.freqBins,
       };
     }
 
     this.analyser.getByteFrequencyData(this.freqBins);
+    const binHz = this.ctx.sampleRate / this.analyser.fftSize;
+    const binCount = this.freqBins.length;
 
-    // Sub-bass & kick (bins 1..10 of 256)
-    let bassSum = 0;
-    for (let i = 1; i < 11; i++) {
-      bassSum += this.freqBins[i];
+    // Kick / sub-bass band (~40Hz–160Hz) for adaptive spectral flux
+    const lowStart = Math.max(1, Math.floor(40 / binHz));
+    const lowEnd = Math.min(binCount - 1, Math.max(lowStart + 2, Math.ceil(165 / binHz)));
+    const lowSpan = Math.min(this.prevLowBins.length, lowEnd - lowStart + 1);
+
+    let lowSum = 0;
+    let positiveFlux = 0;
+    for (let k = 0; k < lowSpan; k++) {
+      const mag = this.freqBins[lowStart + k] / 255;
+      lowSum += mag;
+      const diff = mag - this.prevLowBins[k];
+      if (diff > 0) {
+        positiveFlux += diff;
+      }
+      this.prevLowBins[k] = mag;
     }
-    const rawBass = bassSum / (10 * 255);
-    this.smoothBass += (rawBass - this.smoothBass) * 0.26;
+    const rawBass = lowSum / lowSpan;
+    const flux = positiveFlux / lowSpan;
+    this.smoothBass += (rawBass - this.smoothBass) * 0.28;
 
-    // Mids: vocals, synth chords, snare body (bins 11..48)
+    // Mids (~200Hz–2.4kHz)
+    const midStart = Math.min(binCount - 1, Math.max(lowEnd + 1, Math.floor(200 / binHz)));
+    const midEnd = Math.min(binCount - 1, Math.max(midStart + 1, Math.ceil(2400 / binHz)));
     let midSum = 0;
-    for (let i = 11; i < 49; i++) {
+    for (let i = midStart; i <= midEnd; i++) {
       midSum += this.freqBins[i];
     }
-    const rawMids = midSum / (38 * 255);
+    const rawMids = midSum / ((midEnd - midStart + 1) * 255);
     this.smoothMids += (rawMids - this.smoothMids) * 0.22;
 
-    // Highs: hi-hats, cymbals, air/shimmer (bins 49..128)
+    // Highs (~2.5kHz–11kHz)
+    const highStart = Math.min(binCount - 1, midEnd + 1);
+    const highEnd = Math.min(binCount - 1, Math.max(highStart + 1, Math.ceil(11000 / binHz)));
     let highSum = 0;
-    for (let i = 49; i < 129; i++) {
+    for (let i = highStart; i <= highEnd; i++) {
       highSum += this.freqBins[i];
     }
-    const rawHighs = highSum / (80 * 255);
+    const rawHighs = highSum / ((highEnd - highStart + 1) * 255);
     this.smoothHighs += (rawHighs - this.smoothHighs) * 0.24;
 
-    // Rolling-average beat / onset detection with ~160ms cooldown
-    const now = performance.now();
-    this.beatImpulse *= 0.85;
+    // Compute rolling mean + stdDev over recent flux window BEFORE inserting current frame
+    let beatTriggered = false;
+    this.beatImpulse *= 0.86;
     if (this.beatImpulse < 0.005) this.beatImpulse = 0;
 
-    if (this.rollingBassAvg === 0) {
-      this.rollingBassAvg = rawBass;
-    } else {
-      this.rollingBassAvg += (rawBass - this.rollingBassAvg) * 0.05;
+    if (this.fluxCount >= 8) {
+      let sum = 0;
+      let sumSq = 0;
+      for (let i = 0; i < this.fluxCount; i++) {
+        const v = this.fluxHistory[i];
+        sum += v;
+        sumSq += v * v;
+      }
+      const mean = sum / this.fluxCount;
+      const variance = Math.max(0, sumSq / this.fluxCount - mean * mean);
+      const stdDev = Math.sqrt(variance);
+      const adaptiveThreshold = Math.max(
+        FLUX_NOISE_FLOOR,
+        mean + FLUX_SENSITIVITY * stdDev
+      );
+
+      const now = performance.now();
+      if (
+        rawBass > 0.075 &&
+        flux > adaptiveThreshold &&
+        now - this.lastBeatTime >= BEAT_COOLDOWN_MS
+      ) {
+        const excess = flux - adaptiveThreshold;
+        const normExcess = excess / Math.max(0.025, stdDev * 1.5 + 0.03);
+        const strength = clamp01(0.6 + Math.min(1, normExcess) * 0.4);
+        this.beatImpulse = strength;
+        this.lastBeatTime = now;
+        beatTriggered = true;
+      }
     }
 
-    const threshold = Math.max(0.16, this.rollingBassAvg * 1.26 + 0.035);
-    if (rawBass > threshold && now - this.lastBeatTime >= BEAT_COOLDOWN_MS) {
-      const overshoot = rawBass - this.rollingBassAvg;
-      this.beatImpulse = clamp01(0.72 + overshoot * 1.6);
-      this.lastBeatTime = now;
+    // Push current flux into rolling window
+    this.fluxHistory[this.fluxCursor] = flux;
+    this.fluxCursor = (this.fluxCursor + 1) % FLUX_WINDOW_SIZE;
+    if (this.fluxCount < FLUX_WINDOW_SIZE) {
+      this.fluxCount++;
     }
 
     const energy = clamp01(
@@ -807,6 +862,7 @@ export class AudioEngine {
       highs: this.smoothHighs,
       energy,
       beat: this.beatImpulse,
+      beatTriggered,
       bins: this.freqBins,
     };
   }

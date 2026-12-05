@@ -39,9 +39,10 @@ interface GravityWell {
 
 interface BeatWave {
   radius: number;
+  startRadius: number;
   maxRadius: number;
   life: number; // 1 -> 0
-  strength: number;
+  strength: number; // 0.6..1.0
 }
 
 interface PointerState {
@@ -221,7 +222,6 @@ export class Simulation {
   private lastTime = 0;
   private smoothedFps = 60;
   private lastClusterCheckTime = 0;
-  private lastBeatWaveTime = 0;
 
   // Latest audio analysis snapshot (sampled once per frame in loop)
   private audioSnapshot: AudioAnalysisSnapshot = {
@@ -231,7 +231,8 @@ export class Simulation {
     highs: 0,
     energy: 0,
     beat: 0,
-    bins: new Uint8Array(256),
+    beatTriggered: false,
+    bins: new Uint8Array(512),
   };
 
   private shockwaves: Shockwave[] = [];
@@ -702,12 +703,19 @@ export class Simulation {
     return Math.max(24, Math.min(110, minDim * 0.13));
   }
 
+  private getVisualizerOuterSpectrumRadius(bass: number): number {
+    const minDim = Math.min(this.width, this.height);
+    const outer = this.getVisualizerBaseRadius(bass) + this.getVisualizerMaxBarLen() * 0.85;
+    return Math.min(minDim * 0.41, outer);
+  }
+
   private getVisualizerKeepOutRadius(bass: number): number {
     const minDim = Math.min(this.width, this.height);
-    const outerSpectrumRadius =
-      this.getVisualizerBaseRadius(bass) + this.getVisualizerMaxBarLen() * 0.85;
     // Clamp so keep-out circle never exceeds 44% of the shortest viewport axis
-    return Math.min(minDim * 0.44, outerSpectrumRadius + VISUALIZER_KEEP_OUT_PAD);
+    return Math.min(
+      minDim * 0.44,
+      this.getVisualizerOuterSpectrumRadius(bass) + VISUALIZER_KEEP_OUT_PAD
+    );
   }
 
   private computeFlowField(): void {
@@ -868,27 +876,28 @@ export class Simulation {
     const steerRadiusSq = steerRadius * steerRadius;
     const keepOutRadiusSq = keepOutRadius * keepOutRadius;
 
-    // Emit & advance beat-triggered radial waves from center ring in reactive music mode
+    // Emit & advance consistent circular beat waves starting at outerSpectrumRadius
     if (reactiveMusic) {
-      if (beat > 0.65 && now - this.lastBeatWaveTime > 170) {
-        this.lastBeatWaveTime = now;
+      if (this.audioSnapshot.beatTriggered) {
+        const startRadius = this.getVisualizerOuterSpectrumRadius(bass);
         if (this.beatWaves.length >= 4) {
           this.beatWaves.shift();
         }
         this.beatWaves.push({
-          radius: keepOutRadius,
+          radius: startRadius,
+          startRadius,
           maxRadius: Math.hypot(W, H) * 0.56,
           life: 1,
-          strength: beat,
+          strength: Math.max(0.6, beat),
         });
       }
 
-      const waveSpeed = 290 + energy * 190;
       for (let i = this.beatWaves.length - 1; i >= 0; i--) {
         const bw = this.beatWaves[i];
+        const waveSpeed = 310 + bw.strength * 95 + energy * 55;
         bw.radius += waveSpeed * dt;
-        const span = Math.max(1, bw.maxRadius - keepOutRadius);
-        bw.life = Math.max(0, 1 - (bw.radius - keepOutRadius) / span);
+        const span = Math.max(1, bw.maxRadius - bw.startRadius);
+        bw.life = Math.max(0, 1 - (bw.radius - bw.startRadius) / span);
         if (bw.life <= 0) {
           this.beatWaves.splice(i, 1);
         }
@@ -1020,14 +1029,14 @@ export class Simulation {
           }
         }
 
-        // Physical push from expanding beat-triggered radial waves
+        // Uniform 360-degree radial push band as each circular beat wave passes through
         for (let b = 0; b < beatWaveCount; b++) {
           const bw = beatWaves[b];
           const bandDelta = Math.abs(distC - bw.radius);
-          if (bandDelta < 46) {
-            const waveFalloff = (46 - bandDelta) / 46;
-            const roleWeight = role === 0 ? 1.3 : role === 1 ? 0.9 : 0.65;
-            const wavePush = waveFalloff * bw.life * bw.strength * 0.75 * roleWeight * dtScale;
+          if (bandDelta < 48) {
+            const waveFalloff = Math.cos((bandDelta / 48) * (Math.PI * 0.5));
+            const wavePush =
+              waveFalloff * bw.life * (0.58 + bw.strength * 0.55) * dtScale;
             nvx += rx * wavePush;
             nvy += ry * wavePush;
           }
@@ -1549,17 +1558,27 @@ export class Simulation {
       ctx.fill();
     }
 
-    // 4. Expanding beat-triggered radial waves from center visualizer
+    // 4. Consistent circular beat-drop waves radiating from outerSpectrumRadius
     if (this.beatWaves.length > 0) {
       const [sr, sg, sb] = this.shockwaveRgb;
       const cx = W * 0.5;
       const cy = H * 0.5;
       for (let b = 0; b < this.beatWaves.length; b++) {
         const bw = this.beatWaves[b];
+        const fade = Math.pow(bw.life, 0.85);
+
+        // Soft outer glow band (scales modestly with beat strength)
         ctx.beginPath();
         ctx.arc(cx, cy, bw.radius, 0, TWO_PI);
-        ctx.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, ${(bw.life * bw.strength * 0.32).toFixed(3)})`;
-        ctx.lineWidth = 1.4 + bw.strength * 1.2;
+        ctx.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, ${(fade * (0.09 + bw.strength * 0.08)).toFixed(3)})`;
+        ctx.lineWidth = 4.5 + bw.strength * 3.5;
+        ctx.stroke();
+
+        // Crisp readable core ring
+        ctx.beginPath();
+        ctx.arc(cx, cy, bw.radius, 0, TWO_PI);
+        ctx.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, ${(fade * (0.3 + bw.strength * 0.26)).toFixed(3)})`;
+        ctx.lineWidth = 1.4 + bw.strength * 1.3;
         ctx.stroke();
       }
     }
@@ -1662,7 +1681,7 @@ export class Simulation {
 
     // Symmetrically mirrored radial spectrum bars (left + right halves, zero seam at 12 o'clock)
     const halfBars = 48;
-    const maxBin = Math.min(bins.length - 1, 72);
+    const maxBin = Math.min(bins.length - 1, Math.floor(bins.length * 0.32));
     ctx.beginPath();
     for (let i = 0; i < halfBars; i++) {
       const frac = (i + 0.5) / halfBars;
