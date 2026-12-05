@@ -64,7 +64,7 @@ export class AudioEngine {
   private systemSource: MediaStreamAudioSourceNode | null = null;
   private micStream: MediaStream | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
-  private fileElement: HTMLAudioElement | null = null;
+  private fileElement: HTMLMediaElement | null = null;
   private fileSource: MediaElementAudioSourceNode | null = null;
   private fileObjectUrl: string | null = null;
   private fileName: string | null = null;
@@ -289,6 +289,66 @@ export class AudioEngine {
     }
   }
 
+  public async connectAudioFile(file: File): Promise<{ ok: boolean; error?: string }> {
+    const ctx = this.ensureContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+
+    this.teardownExternalSources();
+    this.stopAllVoices();
+
+    try {
+      const objectUrl = URL.createObjectURL(file);
+      const isVideoFile =
+        file.type.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(file.name);
+
+      let mediaEl: HTMLMediaElement;
+      if (isVideoFile) {
+        const videoEl = document.createElement('video');
+        videoEl.playsInline = true;
+        mediaEl = videoEl;
+      } else {
+        mediaEl = new Audio();
+      }
+
+      mediaEl.src = objectUrl;
+      mediaEl.loop = true;
+      mediaEl.crossOrigin = 'anonymous';
+      mediaEl.preload = 'auto';
+
+      const fileSource = ctx.createMediaElementSource(mediaEl);
+      fileSource.connect(this.analyser!);
+      this.analyser!.connect(this.compressor!);
+
+      this.fileElement = mediaEl;
+      this.fileSource = fileSource;
+      this.fileObjectUrl = objectUrl;
+      this.fileName = file.name;
+      this.trackTitle = file.name.replace(/\.[^/.]+$/, '').trim() || file.name;
+      this.mode = 'file';
+      this.resetAnalysisState();
+      this.rampMasterGain(0.85);
+      this.onModeChange?.('file');
+
+      await mediaEl.play();
+      return { ok: true };
+    } catch (err) {
+      this.teardownExternalSources();
+      this.mode = 'muted';
+      this.onModeChange?.('muted');
+      const isUnsupportedCodec =
+        err instanceof DOMException &&
+        (err.name === 'NotSupportedError' || err.name === 'AbortError');
+      const message = isUnsupportedCodec
+        ? 'Unsupported media format or codec. Try an MP3, WAV, M4A, or standard MP4 file.'
+        : err instanceof Error
+          ? err.message
+          : 'Could not play selected audio or video file.';
+      return { ok: false, error: message };
+    }
+  }
+
   public async setMode(
     nextMode: AudioSourceMode,
     file?: File
@@ -368,42 +428,9 @@ export class AudioEngine {
 
     if (nextMode === 'file') {
       if (!file) {
-        return { ok: false, error: 'Select an audio file to enable File reactive mode.' };
+        return { ok: false, error: 'Select an audio or MP4 video file to enable File reactive mode.' };
       }
-      this.teardownExternalSources();
-      this.stopAllVoices();
-
-      try {
-        const objectUrl = URL.createObjectURL(file);
-        const audioEl = new Audio();
-        audioEl.src = objectUrl;
-        audioEl.loop = true;
-        audioEl.crossOrigin = 'anonymous';
-
-        const fileSource = ctx.createMediaElementSource(audioEl);
-        fileSource.connect(this.analyser!);
-        this.analyser!.connect(this.compressor!);
-
-        this.fileElement = audioEl;
-        this.fileSource = fileSource;
-        this.fileObjectUrl = objectUrl;
-        this.fileName = file.name;
-        this.trackTitle = file.name.replace(/\.[^/.]+$/, '').trim() || file.name;
-        this.mode = 'file';
-        this.resetAnalysisState();
-        this.rampMasterGain(0.85);
-        this.onModeChange?.('file');
-
-        await audioEl.play();
-        return { ok: true };
-      } catch (err) {
-        this.teardownExternalSources();
-        const message =
-          err instanceof Error ? err.message : 'Could not play selected audio file.';
-        this.mode = 'muted';
-        this.onModeChange?.('muted');
-        return { ok: false, error: message };
-      }
+      return this.connectAudioFile(file);
     }
 
     return { ok: false, error: 'Unsupported audio mode.' };

@@ -144,7 +144,7 @@ export function ControlDock({
       <input
         ref={fileInputRef}
         type="file"
-        accept="audio/*"
+        accept="audio/*,video/mp4,video/webm,.mp4,.m4a,.mov"
         onChange={handleFileChange}
         className="hidden"
       />
@@ -239,7 +239,7 @@ export function ControlDock({
                         : 'Tab/System audio capture requires a desktop browser (Chrome/Edge)',
                     },
                     { id: 'mic', label: 'Mic', Icon: Mic, disabled: false, title: 'Microphone input' },
-                    { id: 'file', label: 'File', Icon: FileAudio, disabled: false, title: 'Local audio file' },
+                    { id: 'file', label: 'File', Icon: FileAudio, disabled: false, title: 'Upload audio or MP4 video' },
                   ] as const
                 ).map(({ id, label, Icon, disabled, title }) => {
                   const active = audioMode === id;
@@ -249,6 +249,7 @@ export function ControlDock({
                       type="button"
                       disabled={disabled}
                       title={title}
+                      aria-label={title}
                       onClick={() => {
                         if (disabled) return;
                         if (id === 'file') {
