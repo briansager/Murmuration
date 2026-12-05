@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { Sparkles, VolumeX } from 'lucide-react';
 import { AudioEngine } from './audio/AudioEngine';
 import { ControlDock } from './components/ControlDock';
 import { Simulation } from './engine/Simulation';
@@ -17,6 +19,7 @@ export default function App() {
   const [audioError, setAudioError] = useState<string | null>(null);
   const [loadedFileName, setLoadedFileName] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
+  const [showWelcome, setShowWelcome] = useState(true);
   const [showPerfHud, setShowPerfHud] = useState(false);
   const [perfStats, setPerfStats] = useState({ fps: 60, particleCount: 800 });
 
@@ -39,6 +42,7 @@ export default function App() {
         sampleAudio: () => audio.sampleAnalysis(),
       },
       {
+        mode: patch.mode,
         turbulence: patch.turbulence,
         trailLength: patch.trailLength,
         palette: patch.palette,
@@ -62,6 +66,7 @@ export default function App() {
   useEffect(() => {
     audioRef.current?.setSynthParams(patch.scale, patch.timbre);
     simulationRef.current?.updateConfig({
+      mode: patch.mode,
       turbulence: patch.turbulence,
       trailLength: patch.trailLength,
       palette: patch.palette,
@@ -134,6 +139,17 @@ export default function App() {
     []
   );
 
+  const handleStartWithSound = useCallback(async () => {
+    setShowWelcome(false);
+    await handleSelectAudioMode('synth');
+  }, [handleSelectAudioMode]);
+
+  const handleExploreSilently = useCallback(() => {
+    setShowWelcome(false);
+  }, []);
+
+  const clickActionLabel = patch.mode === 'wells' ? 'Spawn Well' : 'Shockwave';
+
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#0a0a12] select-none touch-none">
       <canvas
@@ -162,13 +178,65 @@ export default function App() {
         </div>
       )}
 
+      {/* First-Visit Welcome Overlay */}
+      <AnimatePresence>
+        {showWelcome && (
+          <motion.div
+            key="welcome-overlay"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.28, ease: 'easeOut' }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-30 flex items-center justify-center bg-[#0a0a12]/35 px-4 backdrop-blur-[2px]"
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 14, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.97 }}
+              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+              className="w-full max-w-md rounded-2xl border border-white/12 bg-[#0f0f1a]/82 p-6 text-center font-mono shadow-2xl backdrop-blur-xl sm:p-7"
+            >
+              <h2 className="text-base font-medium tracking-[0.34em] text-white/95 sm:text-lg">
+                MURMURATION
+              </h2>
+              <p className="mt-3 text-xs leading-relaxed text-white/65 sm:text-[13px]">
+                An interactive audiovisual flock &amp; Web Audio synthesizer. Move to sculpt,
+                hold to repel, click to spark harmonic shockwaves—or sync to your mic or audio.
+              </p>
+
+              <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:justify-center">
+                <button
+                  type="button"
+                  onClick={handleStartWithSound}
+                  className="flex cursor-pointer items-center justify-center gap-2 rounded-full border border-sky-300/45 bg-sky-400/20 px-5 py-2.5 text-xs font-medium text-sky-100 shadow-lg shadow-sky-500/10 transition-colors hover:bg-sky-400/30 hover:text-white"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Start with Sound</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExploreSilently}
+                  className="flex cursor-pointer items-center justify-center gap-2 rounded-full border border-white/12 bg-white/[0.05] px-5 py-2.5 text-xs text-white/75 transition-colors hover:bg-white/[0.11] hover:text-white"
+                >
+                  <VolumeX className="h-3.5 w-3.5" />
+                  <span>Explore Silently</span>
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Bottom-left compact controls legend (condensed for narrow touch viewports) */}
-      <footer className="pointer-events-none fixed bottom-4 left-4 z-10 max-w-[calc(100vw-10.5rem)] sm:left-5 sm:max-w-[calc(100vw-14rem)]">
+      <footer className="pointer-events-none fixed bottom-4 left-4 z-10 max-w-[calc(100vw-13.5rem)] sm:left-5 sm:max-w-[calc(100vw-18rem)]">
         <p className="hidden font-mono text-[11px] leading-relaxed text-white/45 sm:block">
-          Move: Attract · Hold: Repel · Click/Tap: Shockwave · Space: Pause · R: Scatter
+          Move: Attract · Hold: Repel · Click/Tap: {clickActionLabel} · Space: Pause · R: Scatter
         </p>
         <p className="block font-mono text-[10px] leading-snug text-white/45 sm:hidden">
-          Drag: Attract · Hold: Repel · Tap: Pulse
+          Drag: Attract · Hold: Repel · Tap: {patch.mode === 'wells' ? 'Well' : 'Pulse'}
         </p>
       </footer>
 

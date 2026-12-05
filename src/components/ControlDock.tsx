@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   FileAudio,
+  Layers,
   Mic,
   Share2,
   SlidersHorizontal,
@@ -12,6 +13,8 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {
+  BEHAVIOR_MODES,
+  BEHAVIOR_MODE_LABELS,
   PALETTES,
   PALETTE_SPECS,
   SCALES,
@@ -55,12 +58,17 @@ export function ControlDock({
     }
   };
 
+  const handleCycleMode = () => {
+    const idx = BEHAVIOR_MODES.indexOf(patch.mode);
+    const nextMode = BEHAVIOR_MODES[(idx + 1) % BEHAVIOR_MODES.length];
+    onPatchChange({ mode: nextMode });
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
       onSelectAudioMode('file', file);
     }
-    // Reset value so re-selecting the same file still fires onChange
     e.target.value = '';
   };
 
@@ -126,8 +134,37 @@ export function ControlDock({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.96 }}
             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            className="max-h-[75dvh] w-[292px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#0f0f1a]/80 p-4 shadow-2xl backdrop-blur-md"
+            className="max-h-[75dvh] w-[296px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#0f0f1a]/80 p-4 shadow-2xl backdrop-blur-md"
           >
+            {/* Prominent Mode Selector */}
+            <div className="mb-3.5">
+              <div className="mb-1.5 flex items-center justify-between text-[10px] tracking-[0.18em] text-white/45 uppercase">
+                <span>Mode</span>
+                <span className="tracking-normal text-sky-200/80 normal-case">
+                  {BEHAVIOR_MODE_LABELS[patch.mode]}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {BEHAVIOR_MODES.map((mode) => {
+                  const active = patch.mode === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => onPatchChange({ mode })}
+                      className={`cursor-pointer rounded-full border px-2.5 py-1 text-[11px] transition-colors ${
+                        active
+                          ? 'border-sky-300/50 bg-sky-400/20 text-sky-100 shadow-sm'
+                          : 'border-white/10 bg-white/[0.04] text-white/65 hover:border-white/20 hover:text-white/90'
+                      }`}
+                    >
+                      {BEHAVIOR_MODE_LABELS[mode]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Audio Source */}
             <div className="mb-3.5">
               <div className="mb-1.5 flex items-center justify-between text-[10px] tracking-[0.18em] text-white/45 uppercase">
@@ -324,13 +361,25 @@ export function ControlDock({
         )}
       </AnimatePresence>
 
-      {/* Collapsed / Anchor Pill */}
+      {/* Collapsed / Anchor Pill with Quick Mode Cycle + Audio Toggle + Expand */}
       <div className="flex items-center gap-1 rounded-full border border-white/10 bg-[#0f0f1a]/75 p-1 shadow-xl backdrop-blur-md">
+        <button
+          type="button"
+          onClick={handleCycleMode}
+          title="Cycle Particle Mode"
+          className="flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] text-white/75 transition-colors hover:bg-white/10 hover:text-white"
+        >
+          <Layers className="h-3.5 w-3.5 text-sky-300/80" />
+          <span>{BEHAVIOR_MODE_LABELS[patch.mode]}</span>
+        </button>
+
+        <div className="h-4 w-px bg-white/10" />
+
         <button
           type="button"
           onClick={handleQuickAudioToggle}
           title={audioMode === 'muted' ? 'Unmute Synth' : 'Mute Audio'}
-          className={`flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] transition-colors ${
+          className={`flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] transition-colors ${
             audioMode === 'muted'
               ? 'text-white/65 hover:bg-white/10 hover:text-white'
               : 'bg-sky-400/15 text-sky-200 hover:bg-sky-400/25'
@@ -341,7 +390,7 @@ export function ControlDock({
           ) : (
             <Volume2 className="h-3.5 w-3.5" />
           )}
-          <span>{audioBadgeLabel}</span>
+          <span className="hidden sm:inline">{audioBadgeLabel}</span>
         </button>
 
         <div className="h-4 w-px bg-white/10" />

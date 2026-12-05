@@ -1,15 +1,33 @@
+export type BehaviorMode = 'murmuration' | 'vortex' | 'boids' | 'grid' | 'wells';
 export type ScaleName = 'Pentatonic' | 'Lydian' | 'Minor' | 'Hirajoshi';
 export type TimbreName = 'Glass' | 'Warm' | 'Ethereal';
 export type PaletteName = 'Nebula' | 'Bioluminescent' | 'Solar' | 'Monochrome';
 export type AudioSourceMode = 'muted' | 'synth' | 'mic' | 'file';
 
 export interface PatchState {
+  mode: BehaviorMode;
   scale: ScaleName;
   timbre: TimbreName;
   palette: PaletteName;
   turbulence: number;  // 0.2 .. 2.0
   trailLength: number; // 0.1 .. 0.95 (higher = longer trails)
 }
+
+export const BEHAVIOR_MODES: readonly BehaviorMode[] = [
+  'murmuration',
+  'vortex',
+  'boids',
+  'grid',
+  'wells',
+] as const;
+
+export const BEHAVIOR_MODE_LABELS: Record<BehaviorMode, string> = {
+  murmuration: 'Murmuration',
+  vortex: 'Vortex',
+  boids: 'Boids',
+  grid: 'Grid',
+  wells: 'Wells',
+};
 
 export const SCALES: readonly ScaleName[] = [
   'Pentatonic',
@@ -86,6 +104,7 @@ export const PALETTE_SPECS: Record<PaletteName, PaletteSpec> = {
 };
 
 export const DEFAULT_PATCH: PatchState = {
+  mode: 'murmuration',
   scale: 'Pentatonic',
   timbre: 'Glass',
   palette: 'Nebula',

@@ -1,8 +1,10 @@
 import {
+  BEHAVIOR_MODES,
   DEFAULT_PATCH,
   PALETTES,
   SCALES,
   TIMBRES,
+  type BehaviorMode,
   type PaletteName,
   type PatchState,
   type ScaleName,
@@ -12,6 +14,7 @@ import {
 const HASH_PREFIX = '#patch=';
 
 interface CompactPatch {
+  m?: BehaviorMode;
   s: ScaleName;
   t: TimbreName;
   p: PaletteName;
@@ -45,6 +48,7 @@ function fromUrlSafeBase64(encoded: string): string {
 
 export function encodePatchToHash(patch: PatchState): string {
   const compact: CompactPatch = {
+    m: patch.mode,
     s: patch.scale,
     t: patch.timbre,
     p: patch.palette,
@@ -65,6 +69,11 @@ export function decodePatchFromHash(hash: string): PatchState {
       return { ...DEFAULT_PATCH };
     }
     const raw = JSON.parse(fromUrlSafeBase64(payload)) as Partial<CompactPatch>;
+
+    const mode =
+      typeof raw.m === 'string' && (BEHAVIOR_MODES as readonly string[]).includes(raw.m)
+        ? (raw.m as BehaviorMode)
+        : DEFAULT_PATCH.mode;
 
     const scale =
       typeof raw.s === 'string' && (SCALES as readonly string[]).includes(raw.s)
@@ -91,7 +100,7 @@ export function decodePatchFromHash(hash: string): PatchState {
         ? clamp(raw.tr, 0.1, 0.95)
         : DEFAULT_PATCH.trailLength;
 
-    return { scale, timbre, palette, turbulence, trailLength };
+    return { mode, scale, timbre, palette, turbulence, trailLength };
   } catch {
     return { ...DEFAULT_PATCH };
   }
