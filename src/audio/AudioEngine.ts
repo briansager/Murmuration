@@ -33,10 +33,11 @@ const SCALE_INTERVALS: Record<ScaleName, readonly number[]> = {
 const MAX_VOICES = 9;
 const GESTURE_COOLDOWN_MS = 115;
 const CLUSTER_COOLDOWN_MS = 450;
-const BEAT_COOLDOWN_MS = 220;
+const BEAT_COOLDOWN_MS = 420;
 const FLUX_WINDOW_SIZE = 36;
-const FLUX_SENSITIVITY = 1.45;
-const FLUX_NOISE_FLOOR = 0.022;
+const FLUX_SENSITIVITY = 2.1;
+const FLUX_NOISE_FLOOR = 0.035;
+const FLUX_RELATIVE_MULT = 1.65;
 const BASE_MIDI_NOTE = 48; // C3
 
 function midiToFreq(midi: number): number {
@@ -768,9 +769,9 @@ export class AudioEngine {
     const binHz = this.ctx.sampleRate / this.analyser.fftSize;
     const binCount = this.freqBins.length;
 
-    // Kick / sub-bass band (~40Hz–160Hz) for adaptive spectral flux
+    // Kick / sub-bass band (~40Hz–110Hz) for tight kick-only spectral flux
     const lowStart = Math.max(1, Math.floor(40 / binHz));
-    const lowEnd = Math.min(binCount - 1, Math.max(lowStart + 2, Math.ceil(165 / binHz)));
+    const lowEnd = Math.min(binCount - 1, Math.max(lowStart + 1, Math.ceil(110 / binHz)));
     const lowSpan = Math.min(this.prevLowBins.length, lowEnd - lowStart + 1);
 
     let lowSum = 0;
@@ -831,8 +832,9 @@ export class AudioEngine {
 
       const now = performance.now();
       if (
-        rawBass > 0.075 &&
+        rawBass > 0.14 &&
         flux > adaptiveThreshold &&
+        flux > mean * FLUX_RELATIVE_MULT &&
         now - this.lastBeatTime >= BEAT_COOLDOWN_MS
       ) {
         const excess = flux - adaptiveThreshold;

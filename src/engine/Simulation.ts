@@ -880,7 +880,7 @@ export class Simulation {
     if (reactiveMusic) {
       if (this.audioSnapshot.beatTriggered) {
         const startRadius = this.getVisualizerOuterSpectrumRadius(bass);
-        if (this.beatWaves.length >= 4) {
+        if (this.beatWaves.length >= 2) {
           this.beatWaves.shift();
         }
         this.beatWaves.push({
