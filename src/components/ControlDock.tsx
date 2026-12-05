@@ -134,7 +134,7 @@ export function ControlDock({
       onPointerMove={stopCanvasEvent}
       onPointerUp={stopCanvasEvent}
       onClick={stopCanvasEvent}
-      className="fixed right-4 bottom-4 z-20 flex flex-col items-end gap-2 font-mono text-white/90"
+      className="fixed right-3 bottom-3 z-20 flex max-w-[calc(100vw-1.5rem)] flex-col items-end gap-2 font-mono text-white/90 sm:right-4 sm:bottom-4"
     >
       <input
         ref={fileInputRef}
@@ -152,7 +152,7 @@ export function ControlDock({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.96 }}
             transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            className="max-h-[75dvh] w-[296px] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#0f0f1a]/82 p-4 shadow-2xl backdrop-blur-md"
+            className="max-h-[calc(100dvh-5.5rem)] w-[296px] max-w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain rounded-2xl border border-white/10 bg-[#0f0f1a]/82 p-4 shadow-2xl backdrop-blur-md"
           >
             {/* Curated Presets Row */}
             <div className="mb-3.5">
@@ -458,7 +458,7 @@ export function ControlDock({
       </AnimatePresence>
 
       {/* Collapsed / Anchor Pill with Live Recording Indicator + Quick Mode Cycle + Audio + Zen + Expand */}
-      <div className="flex items-center gap-1 rounded-full border border-white/10 bg-[#0f0f1a]/75 p-1 shadow-xl backdrop-blur-md">
+      <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-full border border-white/10 bg-[#0f0f1a]/75 p-1 shadow-xl backdrop-blur-md">
         {isRecording && (
           <>
             <button

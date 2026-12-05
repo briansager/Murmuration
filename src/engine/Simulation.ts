@@ -157,6 +157,8 @@ export class Simulation {
 
   private width = 0;
   private height = 0;
+  private lastDpr = 1;
+  private resizeObserver: ResizeObserver | null = null;
 
   // Live config (updated without resetting particles)
   private config: SimulationConfig = {
@@ -420,15 +422,27 @@ export class Simulation {
   }
 
   private handleResize = (): void => {
-    const newWidth = Math.max(1, window.innerWidth);
-    const newHeight = Math.max(1, window.innerHeight);
+    const parent = this.canvas.parentElement;
+    const newWidth = Math.max(
+      1,
+      Math.round(parent?.clientWidth || window.visualViewport?.width || window.innerWidth)
+    );
+    const newHeight = Math.max(
+      1,
+      Math.round(parent?.clientHeight || window.visualViewport?.height || window.innerHeight)
+    );
     const newDpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    if (newWidth === this.width && newHeight === this.height && newDpr === this.lastDpr) {
+      return;
+    }
 
     const prevWidth = this.width || newWidth;
     const prevHeight = this.height || newHeight;
 
     this.width = newWidth;
     this.height = newHeight;
+    this.lastDpr = newDpr;
 
     this.canvas.width = Math.floor(newWidth * newDpr);
     this.canvas.height = Math.floor(newHeight * newDpr);
@@ -452,9 +466,10 @@ export class Simulation {
       this.cellHead = new Int32Array(spatialSize);
     }
 
+    const sx = newWidth / prevWidth;
+    const sy = newHeight / prevHeight;
+
     if (this.count > 0) {
-      const sx = newWidth / prevWidth;
-      const sy = newHeight / prevHeight;
       for (let i = 0; i < this.count; i++) {
         this.px[i] = Math.min(newWidth - 0.01, Math.max(0, this.px[i] * sx));
         this.py[i] = Math.min(newHeight - 0.01, Math.max(0, this.py[i] * sy));
@@ -468,6 +483,15 @@ export class Simulation {
       }
       this.count = targetCount;
       this.computeGridAnchors();
+    }
+
+    for (const well of this.wells) {
+      well.x = Math.min(newWidth, Math.max(0, well.x * sx));
+      well.y = Math.min(newHeight, Math.max(0, well.y * sy));
+    }
+    for (const sw of this.shockwaves) {
+      sw.x = Math.min(newWidth, Math.max(0, sw.x * sx));
+      sw.y = Math.min(newHeight, Math.max(0, sw.y * sy));
     }
 
     this.clearCanvasSolid();
@@ -619,6 +643,12 @@ export class Simulation {
 
   private bindEvents(): void {
     window.addEventListener('resize', this.handleResize);
+    window.visualViewport?.addEventListener('resize', this.handleResize);
+    if (typeof ResizeObserver !== 'undefined') {
+      const target = this.canvas.parentElement ?? this.canvas;
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe(target);
+    }
     window.addEventListener('keydown', this.handleKeyDown);
     this.canvas.addEventListener('pointerdown', this.handlePointerDown);
     this.canvas.addEventListener('pointermove', this.handlePointerMove);
@@ -629,6 +659,11 @@ export class Simulation {
 
   private unbindEvents(): void {
     window.removeEventListener('resize', this.handleResize);
+    window.visualViewport?.removeEventListener('resize', this.handleResize);
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
     window.removeEventListener('keydown', this.handleKeyDown);
     this.canvas.removeEventListener('pointerdown', this.handlePointerDown);
     this.canvas.removeEventListener('pointermove', this.handlePointerMove);
@@ -639,18 +674,22 @@ export class Simulation {
 
   private getVisualizerBaseRadius(bass: number): number {
     const minDim = Math.min(this.width, this.height);
-    return Math.max(54, Math.min(115, minDim * 0.14)) + bass * 26;
+    const base = Math.max(32, Math.min(115, minDim * 0.14));
+    const bassLift = Math.min(26, minDim * 0.045) * bass;
+    return base + bassLift;
   }
 
   private getVisualizerMaxBarLen(): number {
     const minDim = Math.min(this.width, this.height);
-    return Math.max(46, Math.min(112, minDim * 0.14));
+    return Math.max(24, Math.min(110, minDim * 0.13));
   }
 
   private getVisualizerKeepOutRadius(bass: number): number {
+    const minDim = Math.min(this.width, this.height);
     const outerSpectrumRadius =
       this.getVisualizerBaseRadius(bass) + this.getVisualizerMaxBarLen() * 0.85;
-    return outerSpectrumRadius + VISUALIZER_KEEP_OUT_PAD;
+    // Clamp so keep-out circle never exceeds 44% of the shortest viewport axis
+    return Math.min(minDim * 0.44, outerSpectrumRadius + VISUALIZER_KEEP_OUT_PAD);
   }
 
   private computeFlowField(): void {
@@ -1530,6 +1569,12 @@ export class Simulation {
   }
 
   private loop = (now: number): void => {
+    // Re-sync HiDPI backing store immediately if browser zoom changes devicePixelRatio
+    const curDpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (curDpr !== this.lastDpr) {
+      this.handleResize();
+    }
+
     const rawDt = (now - this.lastTime) / 1000;
     this.lastTime = now;
 

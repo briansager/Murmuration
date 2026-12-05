@@ -14,7 +14,6 @@ export default function App() {
   const audioRef = useRef<AudioEngine | null>(null);
   const recorderRef = useRef<CanvasRecorder | null>(null);
   const zenToastTimerRef = useRef<number | null>(null);
-  const lastCornerTapRef = useRef<number>(0);
 
   const [patch, setPatch] = useState<PatchState>(() =>
     decodePatchFromHash(window.location.hash)
@@ -121,9 +120,13 @@ export default function App() {
     }
   }, []);
 
-  // Toggle Performance HUD ('P') and Zen Mode ('H')
+  // Toggle Performance HUD ('P') and Zen Mode ('H' / 'Escape' to exit)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        setZenState(false);
+        return;
+      }
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
@@ -156,7 +159,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [setZenState]);
 
   // Poll smoothed FPS & particle count only while Performance HUD is visible
   useEffect(() => {
@@ -231,20 +234,10 @@ export default function App() {
     setShowWelcome(false);
   }, []);
 
-  const handleZenCornerTap = useCallback(
+  const handleZenCornerExit = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>) => {
       e.stopPropagation();
-      if (e.pointerType === 'mouse') {
-        setZenState(false);
-        return;
-      }
-      const now = performance.now();
-      if (now - lastCornerTapRef.current < 420) {
-        lastCornerTapRef.current = 0;
-        setZenState(false);
-      } else {
-        lastCornerTapRef.current = now;
-      }
+      setZenState(false);
     },
     [setZenState]
   );
@@ -252,7 +245,7 @@ export default function App() {
   const clickActionLabel = patch.mode === 'wells' ? 'Spawn Well' : 'Shockwave';
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[#0a0a12] select-none touch-none">
+    <main className="fixed inset-0 h-dvh w-dvw overflow-hidden bg-[#0a0a12] select-none touch-none">
       <canvas
         ref={canvasRef}
         className="block h-full w-full cursor-crosshair touch-none"
@@ -290,8 +283,8 @@ export default function App() {
               </div>
             )}
 
-            {/* Bottom-left compact controls legend */}
-            <footer className="pointer-events-none fixed bottom-4 left-4 max-w-[calc(100vw-14rem)] sm:left-5 sm:max-w-[calc(100vw-20rem)]">
+            {/* Bottom-left compact controls legend (hidden on short viewports to prevent dock collision) */}
+            <footer className="pointer-events-none fixed bottom-4 left-4 max-w-[calc(100vw-14rem)] sm:left-5 sm:max-w-[calc(100vw-20rem)] [@media(max-height:500px)]:hidden">
               <p className="hidden font-mono text-[11px] leading-relaxed text-white/45 sm:block">
                 Move: Attract · Hold: Repel · Click/Tap: {clickActionLabel} · Space: Pause · R: Scatter · H: Zen
               </p>
@@ -330,9 +323,9 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.25 }}
-            className="pointer-events-none fixed top-6 left-1/2 z-20 -translate-x-1/2 rounded-full border border-white/10 bg-[#0f0f1a]/75 px-4 py-1.5 font-mono text-[11px] whitespace-nowrap text-white/75 shadow-lg backdrop-blur-md"
+            className="pointer-events-none fixed top-6 left-1/2 z-20 max-w-[calc(100vw-2rem)] -translate-x-1/2 truncate rounded-full border border-white/10 bg-[#0f0f1a]/75 px-4 py-1.5 font-mono text-[11px] text-white/75 shadow-lg backdrop-blur-md"
           >
-            Zen Mode · Press H or double-tap corner to exit
+            Zen Mode · Press Esc / H or tap corner to exit
           </motion.div>
         )}
       </AnimatePresence>
@@ -341,11 +334,11 @@ export default function App() {
       {zenMode && (
         <button
           type="button"
-          onPointerDown={handleZenCornerTap}
+          onPointerDown={handleZenCornerExit}
           onClick={(e) => e.stopPropagation()}
-          title="Exit Zen Mode (H)"
+          title="Exit Zen Mode (Esc / H)"
           aria-label="Exit Zen Mode"
-          className="fixed right-4 bottom-4 z-20 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#0f0f1a]/50 text-white/75 opacity-20 backdrop-blur-sm transition-opacity hover:opacity-85 active:opacity-90"
+          className="fixed right-3 bottom-3 z-20 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full border border-white/10 bg-[#0f0f1a]/50 text-white/75 opacity-20 backdrop-blur-sm transition-opacity hover:opacity-85 active:opacity-90 sm:right-4 sm:bottom-4"
         >
           <Eye className="h-4 w-4" />
         </button>
@@ -370,7 +363,7 @@ export default function App() {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -8, scale: 0.97 }}
               transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-              className="w-full max-w-md rounded-2xl border border-white/12 bg-[#0f0f1a]/82 p-6 text-center font-mono shadow-2xl backdrop-blur-xl sm:p-7"
+              className="max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-md overflow-y-auto overscroll-contain rounded-2xl border border-white/12 bg-[#0f0f1a]/82 p-6 text-center font-mono shadow-2xl backdrop-blur-xl sm:p-7"
             >
               <h2 className="text-base font-medium tracking-[0.34em] text-white/95 sm:text-lg">
                 MURMURATION
